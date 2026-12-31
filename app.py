@@ -6,7 +6,7 @@ from flask import Flask, render_template, jsonify
 from flask_socketio import SocketIO
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-change-me')
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'c65134e2dcbc06a8639fc4ca336d9e8c5c97cecea705994beb662aba2d4cdf13')
 
 socketio = SocketIO(app, cors_allowed_origins='*', async_mode='threading')
 
