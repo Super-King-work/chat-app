@@ -1,5 +1,5 @@
-# language: Python, file: app.py, target: Render / gunicorn eventlet
-# Start command: gunicorn --worker-class eventlet -w 1 app:app --bind 0.0.0.0:$PORT
+# language: Python, file: app.py, target: Render / gunicorn gthread
+# Start command: gunicorn --worker-class gthread --threads 4 -w 1 app:app --bind 0.0.0.0:$PORT
 
 import os
 from flask import Flask, render_template, jsonify
@@ -8,7 +8,7 @@ from flask_socketio import SocketIO
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-change-me')
 
-async_mode='threading'
+socketio = SocketIO(app, cors_allowed_origins='*', async_mode='threading')
 
 @app.route('/')
 def index():
