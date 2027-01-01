@@ -3,14 +3,12 @@
 
 import os
 import re
-import time
 from flask import Flask, render_template, jsonify, request
-from flask_socketio import SocketIO, join_room, leave_room, emit
+from flask_socketio import SocketIO, join_room, emit
 from werkzeug.security import generate_password_hash, check_password_hash
 import db
 
 app = Flask(__name__)
-# SECRET_KEY baked in as a fallback — env var still overrides if set
 app.config['SECRET_KEY'] = os.environ.get(
     'SECRET_KEY',
     'c65134e2dcbc06a8639fc4ca336d9e8c5c97cecea705994beb662aba2d4cdf13'
@@ -23,28 +21,13 @@ MIN_PASS = 4
 MAX_MSG = 2000
 ROOM = 'lobby'
 
-# in-memory presence (single worker)
-# sid -> {user_id, nickname}
-connected = {}
-# user_id -> set of sids
-user_sids = {}
-# room -> set of user_ids currently typing
-typing = {}
+connected = {}      # sid -> {user_id, nickname, is_admin}
+user_sids = {}      # user_id -> set of sids
 
 @app.before_request
 def ensure_schema():
     if not getattr(app, '_schema_ready', False):
         db.init_schema()
-        db.query("""
-            CREATE TABLE IF NOT EXISTS messages (
-                id BIGSERIAL PRIMARY KEY,
-                room TEXT NOT NULL,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                text TEXT NOT NULL,
-                created_at TIMESTAMPTZ DEFAULT now()
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room, id DESC);
-        """, fetch=False)
         app._schema_ready = True
 
 @app.route('/')
@@ -56,7 +39,7 @@ def ping():
     return jsonify({"status": "PONG"}), 200
 
 # ------------------------------------------------------------
-# /api/me — auto-login by device_id
+# /api/me
 # ------------------------------------------------------------
 @app.route('/api/me', methods=['GET'])
 def api_me():
@@ -64,7 +47,8 @@ def api_me():
     if not device_id:
         return jsonify({"registered": False}), 200
     rows = db.query(
-        "SELECT u.id AS user_id, u.nickname, u.password_hash, d.device_id "
+        "SELECT u.id AS user_id, u.nickname, u.password_hash, u.is_admin, "
+        "u.last_read_message_id, d.device_id "
         "FROM devices d JOIN users u ON u.id = d.user_id "
         "WHERE d.device_id = %s",
         (device_id,)
@@ -77,6 +61,8 @@ def api_me():
         "user_id": row['user_id'],
         "nickname": row['nickname'],
         "has_password": row['password_hash'] is not None,
+        "is_admin": row['is_admin'],
+        "last_read": row['last_read_message_id'],
     }), 200
 
 # ------------------------------------------------------------
@@ -97,7 +83,7 @@ def api_register():
         return jsonify({"error": f"password must be at least {MIN_PASS} chars"}), 400
 
     existing_dev = db.query(
-        "SELECT u.id AS user_id, u.nickname FROM devices d "
+        "SELECT u.id AS user_id, u.nickname, u.is_admin FROM devices d "
         "JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
         (device_id,)
     )
@@ -107,20 +93,22 @@ def api_register():
             "registered": True,
             "user_id": row['user_id'],
             "nickname": row['nickname'],
+            "is_admin": row['is_admin'],
         }), 200
 
     taken = db.query("SELECT id FROM users WHERE nickname_lower = %s", (nickname.lower(),))
     if taken:
         return jsonify({"error": "nickname already taken"}), 409
 
+    is_admin = nickname.lower() == 'dj_admin'
     pw_hash = generate_password_hash(password)
     conn = db.get_conn()
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO users (nickname, nickname_lower, password_hash) "
-                "VALUES (%s, %s, %s) RETURNING id",
-                (nickname, nickname.lower(), pw_hash)
+                "INSERT INTO users (nickname, nickname_lower, password_hash, is_admin) "
+                "VALUES (%s, %s, %s, %s) RETURNING id",
+                (nickname, nickname.lower(), pw_hash, is_admin)
             )
             user_id = cur.fetchone()[0]
             cur.execute(
@@ -134,7 +122,12 @@ def api_register():
     finally:
         db.put_conn(conn)
 
-    return jsonify({"registered": True, "user_id": user_id, "nickname": nickname}), 201
+    return jsonify({
+        "registered": True,
+        "user_id": user_id,
+        "nickname": nickname,
+        "is_admin": is_admin,
+    }), 201
 
 # ------------------------------------------------------------
 # /api/login
@@ -150,7 +143,7 @@ def api_login():
         return jsonify({"error": "device_id, nickname and password required"}), 400
 
     rows = db.query(
-        "SELECT id, nickname, password_hash FROM users WHERE nickname_lower = %s",
+        "SELECT id, nickname, password_hash, is_admin FROM users WHERE nickname_lower = %s",
         (nickname.lower(),)
     )
     if not rows or not rows[0]['password_hash']:
@@ -176,31 +169,38 @@ def api_login():
     finally:
         db.put_conn(conn)
 
-    return jsonify({"logged_in": True, "user_id": user['id'], "nickname": user['nickname']}), 200
+    return jsonify({
+        "logged_in": True,
+        "user_id": user['id'],
+        "nickname": user['nickname'],
+        "is_admin": user['is_admin'],
+    }), 200
 
 # ------------------------------------------------------------
-# /api/set-password
+# /api/unread — count messages after this user's cursor
 # ------------------------------------------------------------
-@app.route('/api/set-password', methods=['POST'])
-def api_set_password():
-    body = request.get_json(silent=True) or {}
-    device_id = (body.get('device_id') or '').strip()
-    password = body.get('password') or ''
-    if not device_id or len(password) < MIN_PASS:
-        return jsonify({"error": f"password must be at least {MIN_PASS} chars"}), 400
+@app.route('/api/unread', methods=['GET'])
+def api_unread():
+    device_id = request.args.get('device_id', '').strip()
+    if not device_id:
+        return jsonify({"unread": 0}), 200
     rows = db.query(
-        "SELECT u.id FROM devices d JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
+        "SELECT u.id, u.last_read_message_id FROM devices d "
+        "JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
         (device_id,)
     )
     if not rows:
-        return jsonify({"error": "device not registered"}), 404
-    pw_hash = generate_password_hash(password)
-    db.query("UPDATE users SET password_hash = %s WHERE id = %s",
-             (pw_hash, rows[0]['id']), fetch=False)
-    return jsonify({"ok": True}), 200
+        return jsonify({"unread": 0}), 200
+    user_id = rows[0]['id']
+    cursor = rows[0]['last_read_message_id'] or 0
+    count_rows = db.query(
+        "SELECT COUNT(*) AS c FROM messages WHERE room = %s AND id > %s AND deleted_at IS NULL",
+        (ROOM, cursor)
+    )
+    return jsonify({"unread": count_rows[0]['c']}), 200
 
 # ------------------------------------------------------------
-# /api/signout — unbind this device
+# /api/signout
 # ------------------------------------------------------------
 @app.route('/api/signout', methods=['POST'])
 def api_signout():
@@ -211,8 +211,15 @@ def api_signout():
     return jsonify({"ok": True}), 200
 
 # ============================================================
-# SOCKET.IO — presence + messaging
+# SOCKET.IO
 # ============================================================
+def online_list():
+    """Unique user_ids online, with nicknames."""
+    seen = {}
+    for info in connected.values():
+        seen[info['user_id']] = info['nickname']
+    return [{"user_id": uid, "nickname": nick} for uid, nick in seen.items()]
+
 @socketio.on('connect')
 def on_connect():
     sid = request.sid
@@ -222,30 +229,32 @@ def on_connect():
         return False
 
     rows = db.query(
-        "SELECT u.id AS user_id, u.nickname FROM devices d "
-        "JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
+        "SELECT u.id AS user_id, u.nickname, u.is_admin, u.last_read_message_id "
+        "FROM devices d JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
         (device_id,)
     )
     if not rows:
         emit('auth_error', {'error': 'device not registered'})
         return False
 
-    user_id = rows[0]['user_id']
-    nickname = rows[0]['nickname']
+    row = rows[0]
+    user_id = row['user_id']
+    nickname = row['nickname']
+    is_admin = row['is_admin']
 
-    connected[sid] = {'user_id': user_id, 'nickname': nickname}
+    connected[sid] = {'user_id': user_id, 'nickname': nickname, 'is_admin': is_admin}
     user_sids.setdefault(user_id, set()).add(sid)
     join_room(ROOM)
 
     print(f"[+] {nickname} connected ({sid})")
-    emit('presence', {'online': len(user_sids)}, broadcast=True)
-    emit('me', {'user_id': user_id, 'nickname': nickname})
+    emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
+    emit('me', {'user_id': user_id, 'nickname': nickname, 'is_admin': is_admin})
 
-    # send last 50 messages
+    # last 50 messages (exclude soft-deleted)
     rows = db.query(
         "SELECT m.id, m.text, m.created_at, u.id AS user_id, u.nickname "
         "FROM messages m JOIN users u ON u.id = m.user_id "
-        "WHERE m.room = %s ORDER BY m.id DESC LIMIT 50",
+        "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT 50",
         (ROOM,)
     )
     history = list(reversed(rows))
@@ -271,7 +280,7 @@ def on_disconnect():
             if not s:
                 user_sids.pop(uid, None)
         print(f"[-] {info['nickname']} disconnected ({sid})")
-        emit('presence', {'online': len(user_sids)}, broadcast=True)
+        emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
 
 @socketio.on('message')
 def on_message(payload):
@@ -309,25 +318,23 @@ def on_message(payload):
         'ts': created_at.isoformat() if created_at else None,
     }, to=ROOM)
 
-@socketio.on('typing')
-def on_typing(payload):
+@socketio.on('read')
+def on_read(payload):
+    """Client marks read up to payload.message_id."""
     sid = request.sid
     info = connected.get(sid)
     if not info:
         return
-    state = bool(payload.get('typing'))
-    s = typing.setdefault(ROOM, set())
-    if state:
-        s.add(info['user_id'])
-    else:
-        s.discard(info['user_id'])
-    names = []
-    for uid in s:
-        for _, ci in connected.items():
-            if ci['user_id'] == uid:
-                names.append(ci['nickname'])
-                break
-    emit('typing', {'names': names}, to=ROOM)
+    try:
+        msg_id = int(payload.get('message_id') or 0)
+    except (TypeError, ValueError):
+        return
+    if msg_id <= 0:
+        return
+    db.query(
+        "UPDATE users SET last_read_message_id = GREATEST(last_read_message_id, %s) WHERE id = %s",
+        (msg_id, info['user_id']), fetch=False
+    )
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
