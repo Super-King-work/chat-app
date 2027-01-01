@@ -1,0 +1,58 @@
+# language: Python, file: db.py
+import os
+import psycopg2
+from psycopg2 import pool
+from psycopg2.extras import RealDictCursor
+
+_pool = None
+
+def get_pool():
+    global _pool
+    if _pool is None:
+        dsn = os.environ.get('DATABASE_URL')
+        if not dsn:
+            raise RuntimeError('DATABASE_URL not set')
+        _pool = pool.SimpleConnectionPool(1, 10, dsn)
+    return _pool
+
+def get_conn():
+    return get_pool().getconn()
+
+def put_conn(conn):
+    get_pool().putconn(conn)
+
+def query(sql, params=None, fetch=True):
+    conn = get_conn()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, params or ())
+            if fetch:
+                rows = cur.fetchall()
+                conn.commit()
+                return rows
+            conn.commit()
+            return None
+    finally:
+        put_conn(conn)
+
+def init_schema():
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id SERIAL PRIMARY KEY,
+                    nickname TEXT UNIQUE NOT NULL,
+                    nickname_lower TEXT UNIQUE NOT NULL,
+                    created_at TIMESTAMPTZ DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS devices (
+                    id SERIAL PRIMARY KEY,
+                    device_id TEXT UNIQUE NOT NULL,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at TIMESTAMPTZ DEFAULT now()
+                );
+            """)
+        conn.commit()
+    finally:
+        put_conn(conn)
