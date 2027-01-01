@@ -45,15 +45,28 @@ def init_schema():
                     nickname TEXT UNIQUE NOT NULL,
                     nickname_lower TEXT UNIQUE NOT NULL,
                     password_hash TEXT,
+                    is_admin BOOLEAN DEFAULT FALSE,
+                    last_read_message_id BIGINT DEFAULT 0,
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE;
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS last_read_message_id BIGINT DEFAULT 0;
                 CREATE TABLE IF NOT EXISTS devices (
                     id SERIAL PRIMARY KEY,
                     device_id TEXT UNIQUE NOT NULL,
                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
+                CREATE TABLE IF NOT EXISTS messages (
+                    id BIGSERIAL PRIMARY KEY,
+                    room TEXT NOT NULL,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    text TEXT NOT NULL,
+                    deleted_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ DEFAULT now()
+                );
+                CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room, id DESC);
             """)
         conn.commit()
     finally:
