@@ -1,4 +1,4 @@
-# language: Python, file: db.py
+]# language: Python, file: db.py
 import os
 import psycopg2
 from psycopg2 import pool
@@ -66,6 +66,7 @@ def init_schema():
                     deleted_at TIMESTAMPTZ,
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
                 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room, id DESC);
             """)
         conn.commit()
