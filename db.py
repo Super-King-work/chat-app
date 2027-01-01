@@ -75,10 +75,11 @@ def init_schema():
                 CREATE TABLE IF NOT EXISTS group_settings (
                     id INTEGER PRIMARY KEY DEFAULT 1,
                     name TEXT DEFAULT 'Friends',
-                    logo_url TEXT,
+                    logo_key TEXT,
                     updated_at TIMESTAMPTZ DEFAULT now(),
                     CONSTRAINT single_row CHECK (id = 1)
                 );
+                ALTER TABLE group_settings ADD COLUMN IF NOT EXISTS logo_key TEXT;
                 INSERT INTO group_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
             """)
         conn.commit()
