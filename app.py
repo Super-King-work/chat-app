@@ -21,8 +21,8 @@ MIN_PASS = 4
 MAX_MSG = 2000
 ROOM = 'lobby'
 
-connected = {}      # sid -> {user_id, nickname, is_admin}
-user_sids = {}      # user_id -> set of sids
+connected = {}
+user_sids = {}
 
 @app.before_request
 def ensure_schema():
@@ -177,7 +177,28 @@ def api_login():
     }), 200
 
 # ------------------------------------------------------------
-# /api/unread — count messages after this user's cursor
+# /api/set-password — for old accounts with no password
+# ------------------------------------------------------------
+@app.route('/api/set-password', methods=['POST'])
+def api_set_password():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    password = body.get('password') or ''
+    if not device_id or len(password) < MIN_PASS:
+        return jsonify({"error": f"password must be at least {MIN_PASS} chars"}), 400
+    rows = db.query(
+        "SELECT u.id FROM devices d JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
+        (device_id,)
+    )
+    if not rows:
+        return jsonify({"error": "device not registered"}), 404
+    pw_hash = generate_password_hash(password)
+    db.query("UPDATE users SET password_hash = %s WHERE id = %s",
+             (pw_hash, rows[0]['id']), fetch=False)
+    return jsonify({"ok": True}), 200
+
+# ------------------------------------------------------------
+# /api/unread
 # ------------------------------------------------------------
 @app.route('/api/unread', methods=['GET'])
 def api_unread():
@@ -214,14 +235,13 @@ def api_signout():
 # SOCKET.IO
 # ============================================================
 def online_list():
-    """Unique user_ids online, with nicknames."""
     seen = {}
     for info in connected.values():
         seen[info['user_id']] = info['nickname']
     return [{"user_id": uid, "nickname": nick} for uid, nick in seen.items()]
 
 @socketio.on('connect')
-def on_connect():
+def on_connect(auth=None):
     sid = request.sid
     device_id = request.args.get('device_id', '').strip()
     if not device_id:
@@ -250,7 +270,6 @@ def on_connect():
     emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
     emit('me', {'user_id': user_id, 'nickname': nickname, 'is_admin': is_admin})
 
-    # last 50 messages (exclude soft-deleted)
     rows = db.query(
         "SELECT m.id, m.text, m.created_at, u.id AS user_id, u.nickname "
         "FROM messages m JOIN users u ON u.id = m.user_id "
@@ -269,7 +288,7 @@ def on_connect():
     ]})
 
 @socketio.on('disconnect')
-def on_disconnect():
+def on_disconnect(reason=None):
     sid = request.sid
     info = connected.pop(sid, None)
     if info:
@@ -320,7 +339,6 @@ def on_message(payload):
 
 @socketio.on('read')
 def on_read(payload):
-    """Client marks read up to payload.message_id."""
     sid = request.sid
     info = connected.get(sid)
     if not info:
