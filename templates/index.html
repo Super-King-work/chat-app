@@ -15,164 +15,105 @@
             flex-direction: column;
         }
         .card {
-            max-width: 420px;
-            width: 100%;
-            background: #111b21;
-            border: 1px solid #2a3942;
-            border-radius: 18px;
-            padding: 28px 24px;
-            text-align: center;
-            margin: auto;
+            max-width: 420px; width: 100%;
+            background: #111b21; border: 1px solid #2a3942;
+            border-radius: 18px; padding: 28px 24px;
+            text-align: center; margin: auto;
         }
         h1 { font-size: 22px; margin-bottom: 8px; }
         p { font-size: 14px; color: #8696a0; line-height: 1.5; margin-bottom: 20px; }
         .tabs {
-            display: flex;
-            background: #0b141a;
-            border: 1px solid #2a3942;
-            border-radius: 12px;
-            padding: 4px;
-            margin-bottom: 18px;
+            display: flex; background: #0b141a; border: 1px solid #2a3942;
+            border-radius: 12px; padding: 4px; margin-bottom: 18px;
         }
         .tab {
-            flex: 1;
-            padding: 10px;
-            font-size: 13px;
-            font-weight: 600;
-            color: #8696a0;
-            border-radius: 8px;
-            cursor: pointer;
+            flex: 1; padding: 10px; font-size: 13px; font-weight: 600;
+            color: #8696a0; border-radius: 8px; cursor: pointer;
         }
         .tab.active { background: #00a884; color: #fff; }
         input {
-            width: 100%;
-            padding: 14px 16px;
-            background: #0b141a;
-            border: 1px solid #2a3942;
-            border-radius: 12px;
-            color: #e9edef;
-            font-size: 15px;
-            outline: none;
-            margin-bottom: 12px;
+            width: 100%; padding: 14px 16px; background: #0b141a;
+            border: 1px solid #2a3942; border-radius: 12px;
+            color: #e9edef; font-size: 15px; outline: none; margin-bottom: 12px;
         }
         input:focus { border-color: #00a884; }
         button.primary {
-            width: 100%;
-            padding: 14px;
-            background: #00a884;
-            color: #fff;
-            border: none;
-            border-radius: 12px;
-            font-size: 15px;
-            font-weight: 600;
-            cursor: pointer;
+            width: 100%; padding: 14px; background: #00a884; color: #fff;
+            border: none; border-radius: 12px; font-size: 15px; font-weight: 600; cursor: pointer;
         }
         button.primary:disabled { opacity: 0.55; cursor: default; }
         .msg { font-size: 13px; margin-top: 12px; min-height: 18px; }
         .msg.err { color: #ff6b6b; }
         .hidden { display: none !important; }
 
-        /* chat layout */
         .chat-wrap {
-            display: flex;
-            flex-direction: column;
-            height: 100%;
-            max-width: 720px;
-            width: 100%;
-            margin: 0 auto;
+            display: flex; flex-direction: column; height: 100%;
+            max-width: 720px; width: 100%; margin: 0 auto;
         }
         .topbar {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 12px 16px;
-            background: #111b21;
-            border-bottom: 1px solid #2a3942;
+            display: flex; align-items: center; gap: 10px;
+            padding: 12px 16px; background: #111b21; border-bottom: 1px solid #2a3942;
         }
         .topbar .name { font-weight: 700; font-size: 15px; }
         .topbar .online { font-size: 11px; color: #8696a0; }
         .topbar .spacer { flex: 1; }
         .signout {
-            padding: 8px 12px;
-            background: transparent;
-            border: 1px solid #2a3942;
-            color: #8696a0;
-            border-radius: 8px;
-            font-size: 12px;
-            cursor: pointer;
+            padding: 8px 12px; background: transparent;
+            border: 1px solid #2a3942; color: #8696a0;
+            border-radius: 8px; font-size: 12px; cursor: pointer;
         }
         .signout:hover { border-color: #ff6b6b; color: #ff6b6b; }
 
+        .online-strip {
+            display: flex; gap: 8px; padding: 8px 16px;
+            background: #0b141a; border-bottom: 1px solid #1a2a32;
+            overflow-x: auto; font-size: 11px; color: #8696a0;
+        }
+        .online-strip .pill {
+            display: inline-flex; align-items: center; gap: 5px;
+            padding: 4px 10px; background: #111b21;
+            border: 1px solid #2a3942; border-radius: 14px; white-space: nowrap;
+        }
+        .online-strip .pill .dot {
+            width: 6px; height: 6px; border-radius: 50%; background: #00a884;
+        }
+
         .messages {
-            flex: 1;
-            overflow-y: auto;
-            padding: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
+            flex: 1; overflow-y: auto; padding: 16px;
+            display: flex; flex-direction: column; gap: 6px;
         }
         .bubble {
-            max-width: 75%;
-            padding: 8px 12px;
-            border-radius: 10px;
-            font-size: 14px;
-            line-height: 1.4;
-            word-wrap: break-word;
+            max-width: 75%; padding: 8px 12px; border-radius: 10px;
+            font-size: 14px; line-height: 1.4; word-wrap: break-word;
         }
-        .bubble.mine {
-            align-self: flex-end;
-            background: #005c4b;
-        }
-        .bubble.theirs {
-            align-self: flex-start;
-            background: #202c33;
-        }
-        .bubble .who {
-            font-size: 11px;
-            color: #00a884;
-            font-weight: 600;
-            margin-bottom: 2px;
-        }
-        .bubble .ts {
-            font-size: 10px;
-            color: #8696a0;
-            margin-top: 3px;
-            text-align: right;
-        }
+        .bubble.mine { align-self: flex-end; background: #005c4b; }
+        .bubble.theirs { align-self: flex-start; background: #202c33; }
+        .bubble .who { font-size: 11px; color: #00a884; font-weight: 600; margin-bottom: 2px; }
+        .bubble .ts { font-size: 10px; color: #8696a0; margin-top: 3px; text-align: right; }
 
-        .typing-bar {
-            padding: 4px 16px;
-            font-size: 12px;
-            color: #8696a0;
-            min-height: 20px;
+        .unread-bar {
+            display: flex; align-items: center; justify-content: center;
+            gap: 8px; padding: 6px; background: #1a2a32;
+            color: #00a884; font-size: 12px; font-weight: 600;
+            cursor: pointer; border-radius: 8px; margin: 0 16px 8px;
         }
+        .unread-bar.hidden { display: none; }
 
         .composer {
-            display: flex;
-            gap: 8px;
-            padding: 10px 12px;
-            background: #111b21;
-            border-top: 1px solid #2a3942;
+            display: flex; gap: 8px; padding: 10px 12px;
+            background: #111b21; border-top: 1px solid #2a3942;
         }
         .composer input {
-            flex: 1;
-            margin: 0;
-            padding: 12px 14px;
-            border-radius: 20px;
+            flex: 1; margin: 0; padding: 12px 14px; border-radius: 20px;
         }
         .composer button {
-            width: auto;
-            padding: 12px 18px;
-            border-radius: 20px;
+            width: auto; padding: 12px 18px; border-radius: 20px;
         }
     </style>
 </head>
 <body>
 
-    <!-- AUTH -->
-    <div id="loading" class="card hidden">
-        <p>Checking device…</p>
-    </div>
+    <div id="loading" class="card hidden"><p>Checking device…</p></div>
 
     <div id="authScreen" class="card hidden">
         <h1>Chat</h1>
@@ -194,7 +135,6 @@
         <div id="spMsg" class="msg"></div>
     </div>
 
-    <!-- CHAT -->
     <div id="chatScreen" class="chat-wrap hidden">
         <div class="topbar">
             <div>
@@ -204,8 +144,11 @@
             <div class="spacer"></div>
             <button class="signout" onclick="signOut()">Sign out</button>
         </div>
+        <div class="online-strip" id="onlineStrip"></div>
         <div class="messages" id="messages"></div>
-        <div class="typing-bar" id="typingBar"></div>
+        <div class="unread-bar hidden" id="unreadBar" onclick="jumpToBottom()">
+            <span id="unreadText">0 new messages</span>
+        </div>
         <div class="composer">
             <input id="msgInput" maxlength="2000" placeholder="Type a message" autocomplete="off">
             <button class="primary" id="sendBtn" onclick="sendMessage()">Send</button>
@@ -218,14 +161,13 @@
         let mode = 'register';
         let socket = null;
         let me = null;
-        let typingTimer = null;
+        let unreadCount = 0;
+        let lastMessageId = 0;
+        let atBottom = true;
 
         function getDeviceId() {
             let id = localStorage.getItem(DEVICE_KEY);
-            if (!id) {
-                id = crypto.randomUUID();
-                localStorage.setItem(DEVICE_KEY, id);
-            }
+            if (!id) { id = crypto.randomUUID(); localStorage.setItem(DEVICE_KEY, id); }
             return id;
         }
 
@@ -254,15 +196,13 @@
                         document.getElementById('spNick').textContent = data.nickname;
                         show('setPassScreen');
                     } else {
-                        enterChat(data.nickname);
+                        enterChat(data.nickname, data.is_admin);
                     }
                 } else {
                     show('authScreen');
                     document.getElementById('nickInput').focus();
                 }
-            } catch (e) {
-                show('authScreen');
-            }
+            } catch (e) { show('authScreen'); }
         }
 
         async function submitAuth() {
@@ -272,69 +212,46 @@
             const btn = document.getElementById('authBtn');
 
             if (!/^[A-Za-z0-9_]{3,20}$/.test(nick)) {
-                msg.className = 'msg err';
-                msg.textContent = '3-20 chars, letters, numbers, underscore only.';
-                return;
+                msg.className = 'msg err'; msg.textContent = '3-20 chars, letters, numbers, underscore only.'; return;
             }
             if (pass.length < 4) {
-                msg.className = 'msg err';
-                msg.textContent = 'Password must be at least 4 chars.';
-                return;
+                msg.className = 'msg err'; msg.textContent = 'Password must be at least 4 chars.'; return;
             }
 
-            btn.disabled = true;
-            msg.textContent = '';
+            btn.disabled = true; msg.textContent = '';
             try {
                 const url = mode === 'register' ? '/api/register' : '/api/login';
                 const r = await fetch(url, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ device_id: getDeviceId(), nickname: nick, password: pass })
                 });
                 const data = await r.json();
                 if (!r.ok) {
-                    msg.className = 'msg err';
-                    msg.textContent = data.error || 'failed';
-                    btn.disabled = false;
-                    return;
+                    msg.className = 'msg err'; msg.textContent = data.error || 'failed';
+                    btn.disabled = false; return;
                 }
-                enterChat(data.nickname);
+                enterChat(data.nickname, data.is_admin);
             } catch (e) {
-                msg.className = 'msg err';
-                msg.textContent = 'network error';
-                btn.disabled = false;
+                msg.className = 'msg err'; msg.textContent = 'network error'; btn.disabled = false;
             }
         }
 
         async function submitSetPass() {
             const pass = document.getElementById('spPass').value;
             const msg = document.getElementById('spMsg');
-            if (pass.length < 4) {
-                msg.className = 'msg err';
-                msg.textContent = 'Password must be at least 4 chars.';
-                return;
-            }
+            if (pass.length < 4) { msg.className = 'msg err'; msg.textContent = 'Password must be at least 4 chars.'; return; }
             try {
                 const r = await fetch('/api/set-password', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ device_id: getDeviceId(), password: pass })
                 });
-                if (!r.ok) {
-                    const d = await r.json();
-                    msg.className = 'msg err';
-                    msg.textContent = d.error || 'failed';
-                    return;
-                }
-                enterChat(document.getElementById('spNick').textContent);
-            } catch (e) {
-                msg.className = 'msg err';
-                msg.textContent = 'network error';
-            }
+                if (!r.ok) { const d = await r.json(); msg.className = 'msg err'; msg.textContent = d.error || 'failed'; return; }
+                enterChat(document.getElementById('spNick').textContent, false);
+            } catch (e) { msg.className = 'msg err'; msg.textContent = 'network error'; }
         }
 
-        function enterChat(nickname) {
-            document.getElementById('myNick').textContent = nickname;
+        function enterChat(nickname, isAdmin) {
+            document.getElementById('myNick').textContent = nickname + (isAdmin ? ' ★' : '');
             show('chatScreen');
             connectSocket();
         }
@@ -345,30 +262,48 @@
 
             socket.on('connect', () => console.log('[socket] connected'));
             socket.on('connect_error', e => console.log('[socket] error', e.message));
-            socket.on('auth_error', d => {
-                console.log('[socket] auth error', d.error);
-                show('authScreen');
-            });
+            socket.on('auth_error', d => { console.log('[socket] auth error', d.error); show('authScreen'); });
             socket.on('me', d => { me = d; });
             socket.on('presence', d => {
                 document.getElementById('onlineCount').textContent = d.online + ' online';
+                renderOnlineStrip(d.users || []);
             });
             socket.on('history', d => {
                 const box = document.getElementById('messages');
                 box.innerHTML = '';
-                d.messages.forEach(addBubble);
+                d.messages.forEach(m => { addBubble(m); lastMessageId = Math.max(lastMessageId, m.id); });
                 box.scrollTop = box.scrollHeight;
+                atBottom = true;
+                clearUnread();
             });
             socket.on('message', m => {
                 addBubble(m);
+                lastMessageId = Math.max(lastMessageId, m.id);
                 const box = document.getElementById('messages');
-                box.scrollTop = box.scrollHeight;
+                if (atBottom) {
+                    box.scrollTop = box.scrollHeight;
+                    socket.emit('read', { message_id: m.id });
+                } else {
+                    unreadCount++;
+                    document.getElementById('unreadText').textContent = unreadCount + ' new message' + (unreadCount > 1 ? 's' : '');
+                    document.getElementById('unreadBar').classList.remove('hidden');
+                }
             });
-            socket.on('typing', d => {
-                const bar = document.getElementById('typingBar');
-                const others = d.names.filter(n => n !== (me && me.nickname));
-                bar.textContent = others.length ? others.join(', ') + ' is typing…' : '';
+        }
+
+        function renderOnlineStrip(users) {
+            const strip = document.getElementById('onlineStrip');
+            strip.innerHTML = '';
+            users.forEach(u => {
+                const pill = document.createElement('span');
+                pill.className = 'pill';
+                pill.innerHTML = '<span class="dot"></span>' + escapeHtml(u.nickname);
+                strip.appendChild(pill);
             });
+        }
+
+        function escapeHtml(s) {
+            return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
 
         function addBubble(m) {
@@ -384,9 +319,7 @@
             const ts = document.createElement('div');
             ts.className = 'ts';
             ts.textContent = m.ts ? new Date(m.ts).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '';
-            div.appendChild(who);
-            div.appendChild(txt);
-            div.appendChild(ts);
+            div.appendChild(who); div.appendChild(txt); div.appendChild(ts);
             box.appendChild(div);
         }
 
@@ -396,15 +329,27 @@
             if (!text || !socket) return;
             socket.emit('message', { text });
             input.value = '';
-            socket.emit('typing', { typing: false });
         }
 
-        document.getElementById('msgInput').addEventListener('keydown', e => {
-            if (e.key === 'Enter') { sendMessage(); return; }
-            if (socket) {
-                socket.emit('typing', { typing: true });
-                clearTimeout(typingTimer);
-                typingTimer = setTimeout(() => socket.emit('typing', { typing: false }), 1500);
+        function jumpToBottom() {
+            const box = document.getElementById('messages');
+            box.scrollTop = box.scrollHeight;
+            atBottom = true;
+            clearUnread();
+            if (lastMessageId > 0 && socket) socket.emit('read', { message_id: lastMessageId });
+        }
+
+        function clearUnread() {
+            unreadCount = 0;
+            document.getElementById('unreadBar').classList.add('hidden');
+        }
+
+        document.getElementById('messages').addEventListener('scroll', () => {
+            const box = document.getElementById('messages');
+            atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+            if (atBottom && unreadCount > 0) {
+                clearUnread();
+                if (lastMessageId > 0 && socket) socket.emit('read', { message_id: lastMessageId });
             }
         });
 
@@ -413,8 +358,7 @@
             if (socket) socket.disconnect();
             socket = null;
             await fetch('/api/signout', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ device_id })
             }).catch(() => {});
             localStorage.removeItem(DEVICE_KEY);
@@ -424,9 +368,8 @@
             document.getElementById('authMsg').textContent = '';
         }
 
-        document.getElementById('passInput').addEventListener('keydown', e => {
-            if (e.key === 'Enter') submitAuth();
-        });
+        document.getElementById('passInput').addEventListener('keydown', e => { if (e.key === 'Enter') submitAuth(); });
+        document.getElementById('msgInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(); });
 
         boot();
     </script>
