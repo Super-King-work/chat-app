@@ -328,48 +328,30 @@ def api_backup():
     if not u:
         return jsonify({"error": "not authenticated"}), 401
 
-    if u['is_admin']:
-        rows = db.query(
-            "SELECT m.id, m.text, m.created_at, m.deleted_author, "
-            "COALESCE(u.nickname, 'deleted user') AS nickname "
-            "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
-            "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id",
-            (ROOM,)
-        )
-        payload = {
-            "exported_at": __import__('datetime').datetime.utcnow().isoformat(),
-            "scope": "full_room",
-            "room": ROOM,
-            "retention_days": RETENTION_DAYS,
-            "messages": [
-                {"id": r['id'], "nickname": r['nickname'], "text": r['text'],
-                 "ts": r['created_at'].isoformat() if r['created_at'] else None}
-                for r in rows
-            ],
-        }
-    else:
-        rows = db.query(
-            "SELECT id, text, created_at FROM messages "
-            "WHERE room = %s AND user_id = %s AND deleted_at IS NULL ORDER BY id",
-            (ROOM, u['user_id'])
-        )
-        payload = {
-            "exported_at": __import__('datetime').datetime.utcnow().isoformat(),
-            "scope": "own_messages",
-            "room": ROOM,
-            "nickname": u['nickname'],
-            "messages": [
-                {"id": r['id'], "text": r['text'],
-                 "ts": r['created_at'].isoformat() if r['created_at'] else None}
-                for r in rows
-            ],
-        }
+    rows = db.query(
+        "SELECT m.id, m.text, m.created_at, m.deleted_author, "
+        "COALESCE(u.nickname, 'deleted user') AS nickname "
+        "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
+        "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id",
+        (ROOM,)
+    )
+    payload = {
+        "exported_at": __import__('datetime').datetime.utcnow().isoformat(),
+        "scope": "full_room",
+        "room": ROOM,
+        "requested_by": u['nickname'],
+        "retention_days": RETENTION_DAYS,
+        "messages": [
+            {"id": r['id'], "nickname": r['nickname'], "text": r['text'],
+             "ts": r['created_at'].isoformat() if r['created_at'] else None}
+            for r in rows
+        ],
+    }
 
     buf = BytesIO(json.dumps(payload, indent=2).encode('utf-8'))
     buf.seek(0)
     fname = f"backup_{u['nickname']}_{__import__('datetime').datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.json"
     return send_file(buf, mimetype='application/json', as_attachment=True, download_name=fname)
-
 # ============================================================
 # GROUP SETTINGS
 # ============================================================
