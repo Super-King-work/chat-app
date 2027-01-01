@@ -64,7 +64,10 @@ def init_schema():
                     id BIGSERIAL PRIMARY KEY,
                     room TEXT NOT NULL,
                     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-                    text TEXT NOT NULL,
+                    text TEXT NOT NULL DEFAULT '',
+                    media_key TEXT,
+                    media_type TEXT,
+                    media_name TEXT,
                     deleted_at TIMESTAMPTZ,
                     deleted_by INTEGER REFERENCES users(id),
                     deleted_author BOOLEAN DEFAULT FALSE,
@@ -73,6 +76,9 @@ def init_schema():
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id);
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_author BOOLEAN DEFAULT FALSE;
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_key TEXT;
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_type TEXT;
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_name TEXT;
                 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room, id DESC);
                 CREATE TABLE IF NOT EXISTS group_settings (
                     id INTEGER PRIMARY KEY DEFAULT 1,
@@ -84,16 +90,12 @@ def init_schema():
                 ALTER TABLE group_settings ADD COLUMN IF NOT EXISTS logo_key TEXT;
                 INSERT INTO group_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
             """)
-            # migrate messages.user_id: drop old CASCADE fk, re-add SET NULL
             cur.execute("""
                 DO $$
-                DECLARE
-                    cname TEXT;
+                DECLARE cname TEXT;
                 BEGIN
-                    SELECT conname INTO cname
-                    FROM pg_constraint
-                    WHERE conrelid = 'messages'::regclass
-                      AND contype = 'f'
+                    SELECT conname INTO cname FROM pg_constraint
+                    WHERE conrelid = 'messages'::regclass AND contype = 'f'
                       AND confrelid = 'users'::regclass
                       AND pg_get_constraintdef(oid) LIKE '%user_id%';
                     IF cname IS NOT NULL THEN
@@ -106,8 +108,7 @@ def init_schema():
                 BEGIN
                     IF NOT EXISTS (
                         SELECT 1 FROM pg_constraint
-                        WHERE conrelid = 'messages'::regclass
-                          AND contype = 'f'
+                        WHERE conrelid = 'messages'::regclass AND contype = 'f'
                           AND confrelid = 'users'::regclass
                           AND pg_get_constraintdef(oid) LIKE '%ON DELETE SET NULL%'
                     ) THEN
