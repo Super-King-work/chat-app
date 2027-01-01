@@ -417,7 +417,7 @@ def api_media():
         'nickname': u['nickname'],
         'ts': created_at.isoformat() if created_at else None,
     }
-    emit('message', payload, to=ROOM)
+    socketio.emit('message', payload, to=ROOM)
     return jsonify({"ok": True, "message": payload}), 201
 
 @app.route('/api/media/list', methods=['GET'])
