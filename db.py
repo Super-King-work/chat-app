@@ -89,6 +89,15 @@ def init_schema():
                 );
                 ALTER TABLE group_settings ADD COLUMN IF NOT EXISTS logo_key TEXT;
                 INSERT INTO group_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+                CREATE TABLE IF NOT EXISTS reactions (
+                    id BIGSERIAL PRIMARY KEY,
+                    message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    emoji TEXT NOT NULL,
+                    created_at TIMESTAMPTZ DEFAULT now(),
+                    UNIQUE (message_id, user_id, emoji)
+                );
+                CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions (message_id);
             """)
             cur.execute("""
                 DO $$
