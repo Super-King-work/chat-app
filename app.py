@@ -8,7 +8,7 @@ from flask import Flask, render_template, jsonify, request
 from flask_socketio import SocketIO, join_room, emit
 from werkzeug.security import generate_password_hash, check_password_hash
 import db
-import r2
+import b2
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get(
@@ -178,7 +178,7 @@ def api_login():
     }), 200
 
 # ------------------------------------------------------------
-# /api/set-password — for old accounts with no password
+# /api/set-password
 # ------------------------------------------------------------
 @app.route('/api/set-password', methods=['POST'])
 def api_set_password():
@@ -195,7 +195,7 @@ def api_set_password():
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
-# /api/change-password — requires current password
+# /api/change-password
 # ------------------------------------------------------------
 @app.route('/api/change-password', methods=['POST'])
 def api_change_password():
@@ -245,7 +245,6 @@ def api_change_username():
     db.query("UPDATE users SET nickname = %s, nickname_lower = %s WHERE id = %s",
              (new_nick, new_nick.lower(), u['user_id']), fetch=False)
 
-    # update live socket info
     for sid, info in connected.items():
         if info['user_id'] == u['user_id']:
             info['nickname'] = new_nick
@@ -285,9 +284,12 @@ def api_signout():
 # ============================================================
 @app.route('/api/group', methods=['GET'])
 def api_group_get():
-    rows = db.query("SELECT name, logo_url FROM group_settings WHERE id = 1")
-    g = rows[0] if rows else {"name": "Friends", "logo_url": None}
-    return jsonify({"name": g['name'], "logo_url": g['logo_url']}), 200
+    rows = db.query("SELECT name, logo_key FROM group_settings WHERE id = 1")
+    g = rows[0] if rows else {"name": "Friends", "logo_key": None}
+    return jsonify({
+        "name": g['name'],
+        "logo_url": b2.signed_url(g['logo_key']) if g['logo_key'] else None
+    }), 200
 
 @app.route('/api/group', methods=['POST'])
 def api_group_set():
@@ -319,17 +321,17 @@ def api_group_logo():
     ctype = f.mimetype or 'image/png'
     if not ctype.startswith('image/'):
         return jsonify({"error": "image only"}), 400
+
     key = f"group/logo_{uuid.uuid4().hex}.{ctype.split('/')[-1]}"
-    url = r2.upload_bytes(key, data, ctype)
-    old = db.query("SELECT logo_url FROM group_settings WHERE id = 1")
-    db.query("UPDATE group_settings SET logo_url = %s, updated_at = now() WHERE id = 1",
-             (url,), fetch=False)
-    if old and old[0]['logo_url']:
-        old_key = old[0]['logo_url'].split('/', 3)[-1]
-        try:
-            r2.delete_key(old_key)
-        except Exception:
-            pass
+    b2.upload_bytes(key, data, ctype)
+
+    old = db.query("SELECT logo_key FROM group_settings WHERE id = 1")
+    db.query("UPDATE group_settings SET logo_key = %s, updated_at = now() WHERE id = 1",
+             (key,), fetch=False)
+    if old and old[0]['logo_key']:
+        b2.delete_key(old[0]['logo_key'])
+
+    url = b2.signed_url(key, expires=3600)
     emit('group', {'logo_url': url}, broadcast=True)
     return jsonify({"ok": True, "logo_url": url}), 200
 
@@ -449,9 +451,7 @@ def admin_list():
     u = require_admin(device_id)
     if not u:
         return jsonify({"error": "admin only"}), 403
-    rows = db.query(
-        "SELECT id, nickname, is_admin, is_banned FROM users ORDER BY id"
-    )
+    rows = db.query("SELECT id, nickname, is_admin, is_banned FROM users ORDER BY id")
     return jsonify({"users": [
         {"user_id": r['id'], "nickname": r['nickname'],
          "is_admin": r['is_admin'], "is_banned": r['is_banned']} for r in rows
@@ -486,9 +486,12 @@ def on_connect(auth=None):
     emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
     emit('me', {'user_id': u['user_id'], 'nickname': u['nickname'], 'is_admin': u['is_admin']})
 
-    g = db.query("SELECT name, logo_url FROM group_settings WHERE id = 1")
+    g = db.query("SELECT name, logo_key FROM group_settings WHERE id = 1")
     if g:
-        emit('group', {'name': g[0]['name'], 'logo_url': g[0]['logo_url']})
+        emit('group', {
+            'name': g[0]['name'],
+            'logo_url': b2.signed_url(g[0]['logo_key']) if g[0]['logo_key'] else None
+        })
 
     rows = db.query(
         "SELECT m.id, m.text, m.created_at, u.id AS user_id, u.nickname "
