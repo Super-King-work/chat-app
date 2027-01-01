@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Chat</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0b141a;
+            color: #e9edef;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        .card {
+            max-width: 420px;
+            width: 100%;
+            background: #111b21;
+            border: 1px solid #2a3942;
+            border-radius: 18px;
+            padding: 32px 24px;
+            text-align: center;
+        }
+        h1 { font-size: 22px; margin-bottom: 8px; }
+        p { font-size: 14px; color: #8696a0; line-height: 1.5; margin-bottom: 20px; }
+        input {
+            width: 100%;
+            padding: 14px 16px;
+            background: #0b141a;
+            border: 1px solid #2a3942;
+            border-radius: 12px;
+            color: #e9edef;
+            font-size: 15px;
+            outline: none;
+            margin-bottom: 12px;
+        }
+        input:focus { border-color: #00a884; }
+        button {
+            width: 100%;
+            padding: 14px;
+            background: #00a884;
+            color: #fff;
+            border: none;
+            border-radius: 12px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        button:disabled { opacity: 0.55; cursor: default; }
+        .msg { font-size: 13px; margin-top: 12px; min-height: 18px; }
+        .msg.err { color: #ff6b6b; }
+        .msg.ok { color: #00a884; }
+        .hidden { display: none; }
+        .status {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 8px;
+            padding: 8px 14px;
+            background: #0b141a;
+            border: 1px solid #2a3942;
+            border-radius: 20px;
+            font-size: 12px;
+            color: #00a884;
+        }
+        .dot {
+            width: 8px; height: 8px; border-radius: 50%;
+            background: #00a884;
+            animation: pulse 1.6s infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.35; }
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h1>Chat</h1>
+
+        <div id="loading" class="hidden">
+            <p>Checking device…</p>
+        </div>
+
+        <div id="nickScreen" class="hidden">
+            <p>Pick a nickname. No number, no email — just a name.</p>
+            <input id="nickInput" maxlength="20" placeholder="your nickname" autocomplete="off">
+            <button id="nickBtn" onclick="registerNick()">Continue</button>
+            <div id="nickMsg" class="msg"></div>
+        </div>
+
+        <div id="chatPlaceholder" class="hidden">
+            <p>You're in as <strong id="myNick"></strong>. Messaging lands in Phase 4.</p>
+            <div class="status"><span class="dot"></span> server online</div>
+        </div>
+    </div>
+
+    <script>
+        const DEVICE_KEY = 'chat_device_id';
+
+        function getDeviceId() {
+            let id = localStorage.getItem(DEVICE_KEY);
+            if (!id) {
+                id = crypto.randomUUID();
+                localStorage.setItem(DEVICE_KEY, id);
+            }
+            return id;
+        }
+
+        function show(id) {
+            ['loading', 'nickScreen', 'chatPlaceholder'].forEach(x => {
+                document.getElementById(x).classList.toggle('hidden', x !== id);
+            });
+        }
+
+        async function boot() {
+            const device_id = getDeviceId();
+            show('loading');
+            try {
+                const r = await fetch('/api/me?device_id=' + encodeURIComponent(device_id));
+                const data = await r.json();
+                if (data.registered) {
+                    document.getElementById('myNick').textContent = data.nickname;
+                    show('chatPlaceholder');
+                } else {
+                    show('nickScreen');
+                    document.getElementById('nickInput').focus();
+                }
+            } catch (e) {
+                show('nickScreen');
+            }
+        }
+
+        async function registerNick() {
+            const input = document.getElementById('nickInput');
+            const btn = document.getElementById('nickBtn');
+            const msg = document.getElementById('nickMsg');
+            const nickname = input.value.trim();
+            if (!/^[A-Za-z0-9_]{3,20}$/.test(nickname)) {
+                msg.className = 'msg err';
+                msg.textContent = '3-20 chars, letters, numbers, underscore only.';
+                return;
+            }
+            btn.disabled = true;
+            msg.textContent = '';
+            try {
+                const device_id = getDeviceId();
+                const r = await fetch('/api/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ device_id, nickname })
+                });
+                const data = await r.json();
+                if (!r.ok) {
+                    msg.className = 'msg err';
+                    msg.textContent = data.error || 'failed';
+                    btn.disabled = false;
+                    return;
+                }
+                document.getElementById('myNick').textContent = data.nickname;
+                show('chatPlaceholder');
+            } catch (e) {
+                msg.className = 'msg err';
+                msg.textContent = 'network error';
+                btn.disabled = false;
+            }
+        }
+
+        document.getElementById('nickInput').addEventListener('keydown', e => {
+            if (e.key === 'Enter') registerNick();
+        });
+
+        boot();
+    </script>
+</body>
+</html>
