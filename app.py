@@ -29,6 +29,7 @@ MAX_VIDEO = 20 * 1024 * 1024
 ROOM = 'lobby'
 OWNER = 'dj_admin'
 RETENTION_DAYS = int(os.environ.get('RETENTION_DAYS', '90'))
+ALLOWED_EMOJI = {'👍', '❤️', '😂', '😮', '😢', '🔥'}
 
 connected = {}
 user_sids = {}
@@ -334,6 +335,13 @@ def api_backup():
         "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id",
         (ROOM,)
     )
+    react_rows = db.query(
+        "SELECT message_id, emoji, COUNT(*) AS c FROM reactions GROUP BY message_id, emoji"
+    )
+    reactions = {}
+    for r in react_rows:
+        reactions.setdefault(r['message_id'], []).append({"emoji": r['emoji'], "count": r['c']})
+
     payload = {
         "exported_at": __import__('datetime').datetime.utcnow().isoformat(),
         "scope": "full_room",
@@ -343,6 +351,7 @@ def api_backup():
         "messages": [
             {"id": r['id'], "nickname": r['nickname'], "text": r['text'],
              "media_type": r['media_type'], "media_name": r['media_name'],
+             "reactions": reactions.get(r['id'], []),
              "ts": r['created_at'].isoformat() if r['created_at'] else None}
             for r in rows
         ],
@@ -415,6 +424,7 @@ def api_media():
         'media_name': f.filename or 'file',
         'user_id': u['user_id'],
         'nickname': u['nickname'],
+        'reactions': [],
         'ts': created_at.isoformat() if created_at else None,
     }
     socketio.emit('message', payload, to=ROOM)
@@ -441,6 +451,48 @@ def api_media_list():
          "ts": r['created_at'].isoformat() if r['created_at'] else None}
         for r in rows
     ]}), 200
+
+# ============================================================
+# REACTIONS
+# ============================================================
+@app.route('/api/react', methods=['POST'])
+def api_react():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    emoji = (body.get('emoji') or '').strip()
+    try:
+        msg_id = int(body.get('message_id') or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad message_id"}), 400
+
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    if emoji not in ALLOWED_EMOJI:
+        return jsonify({"error": "unsupported emoji"}), 400
+    if msg_id <= 0:
+        return jsonify({"error": "message_id required"}), 400
+
+    existing = db.query(
+        "SELECT id FROM reactions WHERE message_id = %s AND user_id = %s AND emoji = %s",
+        (msg_id, u['user_id'], emoji)
+    )
+    if existing:
+        db.query("DELETE FROM reactions WHERE id = %s", (existing[0]['id'],), fetch=False)
+    else:
+        db.query(
+            "INSERT INTO reactions (message_id, user_id, emoji) VALUES (%s, %s, %s) "
+            "ON CONFLICT (message_id, user_id, emoji) DO NOTHING",
+            (msg_id, u['user_id'], emoji), fetch=False
+        )
+
+    agg = db.query(
+        "SELECT emoji, COUNT(*) AS c FROM reactions WHERE message_id = %s GROUP BY emoji",
+        (msg_id,)
+    )
+    reactions = [{"emoji": r['emoji'], "count": r['c']} for r in agg]
+    socketio.emit('reactions', {'message_id': msg_id, 'reactions': reactions}, to=ROOM)
+    return jsonify({"ok": True, "reactions": reactions}), 200
 
 # ============================================================
 # GROUP SETTINGS
@@ -522,7 +574,7 @@ def admin_delete_message():
              (u['user_id'], msg_id), fetch=False)
     if rows and rows[0]['media_key']:
         b2.delete_key(rows[0]['media_key'])
-    emit('message_deleted', {'id': msg_id}, broadcast=True)
+    socketio.emit('message_deleted', {'id': msg_id}, to=ROOM)
     return jsonify({"ok": True}), 200
 
 @app.route('/api/admin/ban', methods=['POST'])
@@ -633,7 +685,20 @@ def online_list():
         seen[info['user_id']] = info['nickname']
     return [{"user_id": uid, "nickname": nick} for uid, nick in seen.items()]
 
-def serialize_message(r):
+def reactions_for(message_ids):
+    if not message_ids:
+        return {}
+    rows = db.query(
+        "SELECT message_id, emoji, COUNT(*) AS c FROM reactions "
+        "WHERE message_id = ANY(%s) GROUP BY message_id, emoji",
+        (list(message_ids),)
+    )
+    out = {}
+    for r in rows:
+        out.setdefault(r['message_id'], []).append({"emoji": r['emoji'], "count": r['c']})
+    return out
+
+def serialize_message(r, reactions_map=None):
     url = None
     if r.get('media_key'):
         url = b2.signed_url(r['media_key'], expires=3600)
@@ -645,6 +710,7 @@ def serialize_message(r):
         'media_name': r.get('media_name'),
         'user_id': r.get('user_id'),
         'nickname': r['nickname'],
+        'reactions': (reactions_map or {}).get(r['id'], []),
         'ts': r['created_at'].isoformat() if r.get('created_at') else None,
     }
 
@@ -683,7 +749,8 @@ def on_connect(auth=None):
         (ROOM,)
     )
     history = list(reversed(rows))
-    emit('history', {'messages': [serialize_message(r) for r in history]})
+    rmap = reactions_for([r['id'] for r in history])
+    emit('history', {'messages': [serialize_message(r, rmap) for r in history]})
 
 @socketio.on('disconnect')
 def on_disconnect(reason=None):
@@ -730,6 +797,7 @@ def on_message(payload):
     emit('message', {
         'id': msg_id, 'text': text,
         'media_type': None, 'media_url': None, 'media_name': None,
+        'reactions': [],
         'user_id': info['user_id'], 'nickname': info['nickname'],
         'ts': created_at.isoformat() if created_at else None,
     }, to=ROOM)
