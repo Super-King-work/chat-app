@@ -22,11 +22,30 @@
             background: #111b21;
             border: 1px solid #2a3942;
             border-radius: 18px;
-            padding: 32px 24px;
+            padding: 28px 24px;
             text-align: center;
         }
         h1 { font-size: 22px; margin-bottom: 8px; }
         p { font-size: 14px; color: #8696a0; line-height: 1.5; margin-bottom: 20px; }
+        .tabs {
+            display: flex;
+            background: #0b141a;
+            border: 1px solid #2a3942;
+            border-radius: 12px;
+            padding: 4px;
+            margin-bottom: 18px;
+        }
+        .tab {
+            flex: 1;
+            padding: 10px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #8696a0;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .tab.active { background: #00a884; color: #fff; }
         input {
             width: 100%;
             padding: 14px 16px;
@@ -39,7 +58,7 @@
             margin-bottom: 12px;
         }
         input:focus { border-color: #00a884; }
-        button {
+        button.primary {
             width: 100%;
             padding: 14px;
             background: #00a884;
@@ -50,7 +69,7 @@
             font-weight: 600;
             cursor: pointer;
         }
-        button:disabled { opacity: 0.55; cursor: default; }
+        button.primary:disabled { opacity: 0.55; cursor: default; }
         .msg { font-size: 13px; margin-top: 12px; min-height: 18px; }
         .msg.err { color: #ff6b6b; }
         .msg.ok { color: #00a884; }
@@ -86,11 +105,25 @@
             <p>Checking device…</p>
         </div>
 
-        <div id="nickScreen" class="hidden">
-            <p>Pick a nickname. No number, no email — just a name.</p>
-            <input id="nickInput" maxlength="20" placeholder="your nickname" autocomplete="off">
-            <button id="nickBtn" onclick="registerNick()">Continue</button>
-            <div id="nickMsg" class="msg"></div>
+        <div id="authScreen" class="hidden">
+            <p>No number, no email — just a nickname and password.</p>
+            <div class="tabs">
+                <div class="tab active" id="tabRegister" onclick="switchTab('register')">Sign up</div>
+                <div class="tab" id="tabLogin" onclick="switchTab('login')">Log in</div>
+            </div>
+
+            <input id="nickInput" maxlength="20" placeholder="nickname" autocomplete="username">
+            <input id="passInput" type="password" placeholder="password" autocomplete="current-password">
+
+            <button class="primary" id="authBtn" onclick="submitAuth()">Create account</button>
+            <div id="authMsg" class="msg"></div>
+        </div>
+
+        <div id="setPassScreen" class="hidden">
+            <p>Welcome back, <strong id="spNick"></strong>. Set a password so you can log in from other devices.</p>
+            <input id="spPass" type="password" placeholder="new password">
+            <button class="primary" id="spBtn" onclick="submitSetPass()">Save password</button>
+            <div id="spMsg" class="msg"></div>
         </div>
 
         <div id="chatPlaceholder" class="hidden">
@@ -101,6 +134,7 @@
 
     <script>
         const DEVICE_KEY = 'chat_device_id';
+        let mode = 'register';
 
         function getDeviceId() {
             let id = localStorage.getItem(DEVICE_KEY);
@@ -112,9 +146,17 @@
         }
 
         function show(id) {
-            ['loading', 'nickScreen', 'chatPlaceholder'].forEach(x => {
+            ['loading', 'authScreen', 'setPassScreen', 'chatPlaceholder'].forEach(x => {
                 document.getElementById(x).classList.toggle('hidden', x !== id);
             });
+        }
+
+        function switchTab(t) {
+            mode = t;
+            document.getElementById('tabRegister').classList.toggle('active', t === 'register');
+            document.getElementById('tabLogin').classList.toggle('active', t === 'login');
+            document.getElementById('authBtn').textContent = t === 'register' ? 'Create account' : 'Log in';
+            document.getElementById('authMsg').textContent = '';
         }
 
         async function boot() {
@@ -124,35 +166,47 @@
                 const r = await fetch('/api/me?device_id=' + encodeURIComponent(device_id));
                 const data = await r.json();
                 if (data.registered) {
-                    document.getElementById('myNick').textContent = data.nickname;
-                    show('chatPlaceholder');
+                    if (!data.has_password) {
+                        document.getElementById('spNick').textContent = data.nickname;
+                        show('setPassScreen');
+                    } else {
+                        document.getElementById('myNick').textContent = data.nickname;
+                        show('chatPlaceholder');
+                    }
                 } else {
-                    show('nickScreen');
+                    show('authScreen');
                     document.getElementById('nickInput').focus();
                 }
             } catch (e) {
-                show('nickScreen');
+                show('authScreen');
             }
         }
 
-        async function registerNick() {
-            const input = document.getElementById('nickInput');
-            const btn = document.getElementById('nickBtn');
-            const msg = document.getElementById('nickMsg');
-            const nickname = input.value.trim();
-            if (!/^[A-Za-z0-9_]{3,20}$/.test(nickname)) {
+        async function submitAuth() {
+            const nick = document.getElementById('nickInput').value.trim();
+            const pass = document.getElementById('passInput').value;
+            const msg = document.getElementById('authMsg');
+            const btn = document.getElementById('authBtn');
+
+            if (!/^[A-Za-z0-9_]{3,20}$/.test(nick)) {
                 msg.className = 'msg err';
                 msg.textContent = '3-20 chars, letters, numbers, underscore only.';
                 return;
             }
+            if (pass.length < 4) {
+                msg.className = 'msg err';
+                msg.textContent = 'Password must be at least 4 chars.';
+                return;
+            }
+
             btn.disabled = true;
             msg.textContent = '';
             try {
-                const device_id = getDeviceId();
-                const r = await fetch('/api/register', {
+                const url = mode === 'register' ? '/api/register' : '/api/login';
+                const r = await fetch(url, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ device_id, nickname })
+                    body: JSON.stringify({ device_id: getDeviceId(), nickname: nick, password: pass })
                 });
                 const data = await r.json();
                 if (!r.ok) {
@@ -170,8 +224,36 @@
             }
         }
 
-        document.getElementById('nickInput').addEventListener('keydown', e => {
-            if (e.key === 'Enter') registerNick();
+        async function submitSetPass() {
+            const pass = document.getElementById('spPass').value;
+            const msg = document.getElementById('spMsg');
+            if (pass.length < 4) {
+                msg.className = 'msg err';
+                msg.textContent = 'Password must be at least 4 chars.';
+                return;
+            }
+            try {
+                const r = await fetch('/api/set-password', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ device_id: getDeviceId(), password: pass })
+                });
+                if (!r.ok) {
+                    const d = await r.json();
+                    msg.className = 'msg err';
+                    msg.textContent = d.error || 'failed';
+                    return;
+                }
+                show('chatPlaceholder');
+                document.getElementById('myNick').textContent = document.getElementById('spNick').textContent;
+            } catch (e) {
+                msg.className = 'msg err';
+                msg.textContent = 'network error';
+            }
+        }
+
+        document.getElementById('passInput').addEventListener('keydown', e => {
+            if (e.key === 'Enter') submitAuth();
         });
 
         boot();
