@@ -3,10 +3,12 @@
 
 import os
 import re
+import uuid
 from flask import Flask, render_template, jsonify, request
 from flask_socketio import SocketIO, join_room, emit
 from werkzeug.security import generate_password_hash, check_password_hash
 import db
+import r2
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get(
@@ -19,7 +21,9 @@ socketio = SocketIO(app, cors_allowed_origins='*', async_mode='threading')
 NICK_RE = re.compile(r'^[A-Za-z0-9_]{3,20}$')
 MIN_PASS = 4
 MAX_MSG = 2000
+MAX_LOGO = 2 * 1024 * 1024
 ROOM = 'lobby'
+OWNER = 'dj_admin'
 
 connected = {}
 user_sids = {}
@@ -29,6 +33,16 @@ def ensure_schema():
     if not getattr(app, '_schema_ready', False):
         db.init_schema()
         app._schema_ready = True
+
+def user_from_device(device_id):
+    if not device_id:
+        return None
+    rows = db.query(
+        "SELECT u.id AS user_id, u.nickname, u.is_admin, u.is_banned, u.last_read_message_id "
+        "FROM devices d JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
+        (device_id,)
+    )
+    return rows[0] if rows else None
 
 @app.route('/')
 def index():
@@ -44,25 +58,18 @@ def ping():
 @app.route('/api/me', methods=['GET'])
 def api_me():
     device_id = request.args.get('device_id', '').strip()
-    if not device_id:
+    u = user_from_device(device_id)
+    if not u:
         return jsonify({"registered": False}), 200
-    rows = db.query(
-        "SELECT u.id AS user_id, u.nickname, u.password_hash, u.is_admin, "
-        "u.last_read_message_id, d.device_id "
-        "FROM devices d JOIN users u ON u.id = d.user_id "
-        "WHERE d.device_id = %s",
-        (device_id,)
-    )
-    if not rows:
-        return jsonify({"registered": False}), 200
-    row = rows[0]
+    pw = db.query("SELECT password_hash FROM users WHERE id = %s", (u['user_id'],))
     return jsonify({
         "registered": True,
-        "user_id": row['user_id'],
-        "nickname": row['nickname'],
-        "has_password": row['password_hash'] is not None,
-        "is_admin": row['is_admin'],
-        "last_read": row['last_read_message_id'],
+        "user_id": u['user_id'],
+        "nickname": u['nickname'],
+        "has_password": bool(pw and pw[0]['password_hash']),
+        "is_admin": u['is_admin'],
+        "is_banned": u['is_banned'],
+        "last_read": u['last_read_message_id'],
     }), 200
 
 # ------------------------------------------------------------
@@ -82,25 +89,19 @@ def api_register():
     if len(password) < MIN_PASS:
         return jsonify({"error": f"password must be at least {MIN_PASS} chars"}), 400
 
-    existing_dev = db.query(
-        "SELECT u.id AS user_id, u.nickname, u.is_admin FROM devices d "
-        "JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
-        (device_id,)
-    )
-    if existing_dev:
-        row = existing_dev[0]
+    existing = user_from_device(device_id)
+    if existing:
         return jsonify({
             "registered": True,
-            "user_id": row['user_id'],
-            "nickname": row['nickname'],
-            "is_admin": row['is_admin'],
+            "user_id": existing['user_id'],
+            "nickname": existing['nickname'],
+            "is_admin": existing['is_admin'],
         }), 200
 
-    taken = db.query("SELECT id FROM users WHERE nickname_lower = %s", (nickname.lower(),))
-    if taken:
+    if db.query("SELECT id FROM users WHERE nickname_lower = %s", (nickname.lower(),)):
         return jsonify({"error": "nickname already taken"}), 409
 
-    is_admin = nickname.lower() == 'dj_admin'
+    is_admin = nickname.lower() == OWNER
     pw_hash = generate_password_hash(password)
     conn = db.get_conn()
     try:
@@ -111,10 +112,8 @@ def api_register():
                 (nickname, nickname.lower(), pw_hash, is_admin)
             )
             user_id = cur.fetchone()[0]
-            cur.execute(
-                "INSERT INTO devices (device_id, user_id) VALUES (%s, %s)",
-                (device_id, user_id)
-            )
+            cur.execute("INSERT INTO devices (device_id, user_id) VALUES (%s, %s)",
+                        (device_id, user_id))
         conn.commit()
     except Exception as e:
         conn.rollback()
@@ -143,7 +142,7 @@ def api_login():
         return jsonify({"error": "device_id, nickname and password required"}), 400
 
     rows = db.query(
-        "SELECT id, nickname, password_hash, is_admin FROM users WHERE nickname_lower = %s",
+        "SELECT id, nickname, password_hash, is_admin, is_banned FROM users WHERE nickname_lower = %s",
         (nickname.lower(),)
     )
     if not rows or not rows[0]['password_hash']:
@@ -151,6 +150,8 @@ def api_login():
     user = rows[0]
     if not check_password_hash(user['password_hash'], password):
         return jsonify({"error": "invalid nickname or password"}), 401
+    if user['is_banned']:
+        return jsonify({"error": "this nickname is banned"}), 403
 
     conn = db.get_conn()
     try:
@@ -186,16 +187,71 @@ def api_set_password():
     password = body.get('password') or ''
     if not device_id or len(password) < MIN_PASS:
         return jsonify({"error": f"password must be at least {MIN_PASS} chars"}), 400
-    rows = db.query(
-        "SELECT u.id FROM devices d JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
-        (device_id,)
-    )
-    if not rows:
+    u = user_from_device(device_id)
+    if not u:
         return jsonify({"error": "device not registered"}), 404
-    pw_hash = generate_password_hash(password)
     db.query("UPDATE users SET password_hash = %s WHERE id = %s",
-             (pw_hash, rows[0]['id']), fetch=False)
+             (generate_password_hash(password), u['user_id']), fetch=False)
     return jsonify({"ok": True}), 200
+
+# ------------------------------------------------------------
+# /api/change-password — requires current password
+# ------------------------------------------------------------
+@app.route('/api/change-password', methods=['POST'])
+def api_change_password():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    current = body.get('current_password') or ''
+    new_pw = body.get('new_password') or ''
+
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    if len(new_pw) < MIN_PASS:
+        return jsonify({"error": f"new password must be at least {MIN_PASS} chars"}), 400
+
+    rows = db.query("SELECT password_hash FROM users WHERE id = %s", (u['user_id'],))
+    if not rows or not rows[0]['password_hash']:
+        return jsonify({"error": "no password set"}), 400
+    if not check_password_hash(rows[0]['password_hash'], current):
+        return jsonify({"error": "current password is incorrect"}), 401
+
+    db.query("UPDATE users SET password_hash = %s WHERE id = %s",
+             (generate_password_hash(new_pw), u['user_id']), fetch=False)
+    return jsonify({"ok": True}), 200
+
+# ------------------------------------------------------------
+# /api/change-username
+# ------------------------------------------------------------
+@app.route('/api/change-username', methods=['POST'])
+def api_change_username():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    new_nick = (body.get('nickname') or '').strip()
+
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    if not NICK_RE.match(new_nick):
+        return jsonify({"error": "3-20 chars, letters/numbers/underscore"}), 400
+    if new_nick.lower() == OWNER and u['nickname'].lower() != OWNER:
+        return jsonify({"error": "reserved nickname"}), 403
+
+    taken = db.query("SELECT id FROM users WHERE nickname_lower = %s AND id <> %s",
+                     (new_nick.lower(), u['user_id']))
+    if taken:
+        return jsonify({"error": "nickname already taken"}), 409
+
+    db.query("UPDATE users SET nickname = %s, nickname_lower = %s WHERE id = %s",
+             (new_nick, new_nick.lower(), u['user_id']), fetch=False)
+
+    # update live socket info
+    for sid, info in connected.items():
+        if info['user_id'] == u['user_id']:
+            info['nickname'] = new_nick
+    emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
+
+    return jsonify({"ok": True, "nickname": new_nick}), 200
 
 # ------------------------------------------------------------
 # /api/unread
@@ -203,22 +259,15 @@ def api_set_password():
 @app.route('/api/unread', methods=['GET'])
 def api_unread():
     device_id = request.args.get('device_id', '').strip()
-    if not device_id:
+    u = user_from_device(device_id)
+    if not u:
         return jsonify({"unread": 0}), 200
+    cursor = u['last_read_message_id'] or 0
     rows = db.query(
-        "SELECT u.id, u.last_read_message_id FROM devices d "
-        "JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
-        (device_id,)
-    )
-    if not rows:
-        return jsonify({"unread": 0}), 200
-    user_id = rows[0]['id']
-    cursor = rows[0]['last_read_message_id'] or 0
-    count_rows = db.query(
         "SELECT COUNT(*) AS c FROM messages WHERE room = %s AND id > %s AND deleted_at IS NULL",
         (ROOM, cursor)
     )
-    return jsonify({"unread": count_rows[0]['c']}), 200
+    return jsonify({"unread": rows[0]['c']}), 200
 
 # ------------------------------------------------------------
 # /api/signout
@@ -230,6 +279,183 @@ def api_signout():
     if device_id:
         db.query("DELETE FROM devices WHERE device_id = %s", (device_id,), fetch=False)
     return jsonify({"ok": True}), 200
+
+# ============================================================
+# GROUP SETTINGS
+# ============================================================
+@app.route('/api/group', methods=['GET'])
+def api_group_get():
+    rows = db.query("SELECT name, logo_url FROM group_settings WHERE id = 1")
+    g = rows[0] if rows else {"name": "Friends", "logo_url": None}
+    return jsonify({"name": g['name'], "logo_url": g['logo_url']}), 200
+
+@app.route('/api/group', methods=['POST'])
+def api_group_set():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    u = user_from_device(device_id)
+    if not u or not u['is_admin']:
+        return jsonify({"error": "admin only"}), 403
+    name = (body.get('name') or '').strip()
+    if not name or len(name) > 40:
+        return jsonify({"error": "name must be 1-40 chars"}), 400
+    db.query("UPDATE group_settings SET name = %s, updated_at = now() WHERE id = 1",
+             (name,), fetch=False)
+    emit('group', {'name': name}, broadcast=True)
+    return jsonify({"ok": True, "name": name}), 200
+
+@app.route('/api/group/logo', methods=['POST'])
+def api_group_logo():
+    device_id = request.form.get('device_id', '').strip()
+    u = user_from_device(device_id)
+    if not u or not u['is_admin']:
+        return jsonify({"error": "admin only"}), 403
+    f = request.files.get('file')
+    if not f:
+        return jsonify({"error": "file required"}), 400
+    data = f.read()
+    if len(data) > MAX_LOGO:
+        return jsonify({"error": "logo too large (max 2MB)"}), 400
+    ctype = f.mimetype or 'image/png'
+    if not ctype.startswith('image/'):
+        return jsonify({"error": "image only"}), 400
+    key = f"group/logo_{uuid.uuid4().hex}.{ctype.split('/')[-1]}"
+    url = r2.upload_bytes(key, data, ctype)
+    old = db.query("SELECT logo_url FROM group_settings WHERE id = 1")
+    db.query("UPDATE group_settings SET logo_url = %s, updated_at = now() WHERE id = 1",
+             (url,), fetch=False)
+    if old and old[0]['logo_url']:
+        old_key = old[0]['logo_url'].split('/', 3)[-1]
+        try:
+            r2.delete_key(old_key)
+        except Exception:
+            pass
+    emit('group', {'logo_url': url}, broadcast=True)
+    return jsonify({"ok": True, "logo_url": url}), 200
+
+# ============================================================
+# ADMIN ACTIONS
+# ============================================================
+def require_admin(device_id):
+    u = user_from_device(device_id)
+    if not u or not u['is_admin']:
+        return None
+    return u
+
+@app.route('/api/admin/delete-message', methods=['POST'])
+def admin_delete_message():
+    body = request.get_json(silent=True) or {}
+    u = require_admin((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "admin only"}), 403
+    msg_id = body.get('message_id')
+    if not msg_id:
+        return jsonify({"error": "message_id required"}), 400
+    db.query("UPDATE messages SET deleted_at = now(), deleted_by = %s WHERE id = %s",
+             (u['user_id'], msg_id), fetch=False)
+    emit('message_deleted', {'id': msg_id}, broadcast=True)
+    return jsonify({"ok": True}), 200
+
+@app.route('/api/admin/ban', methods=['POST'])
+def admin_ban():
+    body = request.get_json(silent=True) or {}
+    u = require_admin((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "admin only"}), 403
+    target = (body.get('nickname') or '').strip().lower()
+    if not target or target == OWNER:
+        return jsonify({"error": "cannot ban this nickname"}), 403
+    rows = db.query("SELECT id, is_admin FROM users WHERE nickname_lower = %s", (target,))
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    if rows[0]['is_admin'] and u['nickname'].lower() != OWNER:
+        return jsonify({"error": "only dj_admin can ban admins"}), 403
+    db.query("UPDATE users SET is_banned = TRUE WHERE id = %s", (rows[0]['id'],), fetch=False)
+    db.query("DELETE FROM devices WHERE user_id = %s", (rows[0]['id'],), fetch=False)
+    for sid, info in list(connected.items()):
+        if info['user_id'] == rows[0]['id']:
+            socketio.emit('kicked', {'reason': 'banned'}, to=sid)
+            connected.pop(sid, None)
+    emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
+    return jsonify({"ok": True}), 200
+
+@app.route('/api/admin/unban', methods=['POST'])
+def admin_unban():
+    body = request.get_json(silent=True) or {}
+    u = require_admin((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "admin only"}), 403
+    target = (body.get('nickname') or '').strip().lower()
+    rows = db.query("SELECT id FROM users WHERE nickname_lower = %s", (target,))
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    db.query("UPDATE users SET is_banned = FALSE WHERE id = %s", (rows[0]['id'],), fetch=False)
+    return jsonify({"ok": True}), 200
+
+@app.route('/api/admin/kick', methods=['POST'])
+def admin_kick():
+    body = request.get_json(silent=True) or {}
+    u = require_admin((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "admin only"}), 403
+    target = (body.get('nickname') or '').strip().lower()
+    rows = db.query("SELECT id FROM users WHERE nickname_lower = %s", (target,))
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    uid = rows[0]['id']
+    db.query("DELETE FROM devices WHERE user_id = %s", (uid,), fetch=False)
+    for sid, info in list(connected.items()):
+        if info['user_id'] == uid:
+            socketio.emit('kicked', {'reason': 'kicked'}, to=sid)
+            connected.pop(sid, None)
+    emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
+    return jsonify({"ok": True}), 200
+
+@app.route('/api/admin/promote', methods=['POST'])
+def admin_promote():
+    body = request.get_json(silent=True) or {}
+    u = require_admin((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "admin only"}), 403
+    if u['nickname'].lower() != OWNER:
+        return jsonify({"error": "only dj_admin can promote"}), 403
+    target = (body.get('nickname') or '').strip().lower()
+    rows = db.query("SELECT id FROM users WHERE nickname_lower = %s", (target,))
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    db.query("UPDATE users SET is_admin = TRUE WHERE id = %s", (rows[0]['id'],), fetch=False)
+    return jsonify({"ok": True}), 200
+
+@app.route('/api/admin/demote', methods=['POST'])
+def admin_demote():
+    body = request.get_json(silent=True) or {}
+    u = require_admin((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "admin only"}), 403
+    if u['nickname'].lower() != OWNER:
+        return jsonify({"error": "only dj_admin can demote"}), 403
+    target = (body.get('nickname') or '').strip().lower()
+    if target == OWNER:
+        return jsonify({"error": "cannot demote dj_admin"}), 403
+    rows = db.query("SELECT id FROM users WHERE nickname_lower = %s", (target,))
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    db.query("UPDATE users SET is_admin = FALSE WHERE id = %s", (rows[0]['id'],), fetch=False)
+    return jsonify({"ok": True}), 200
+
+@app.route('/api/admin/list', methods=['GET'])
+def admin_list():
+    device_id = request.args.get('device_id', '').strip()
+    u = require_admin(device_id)
+    if not u:
+        return jsonify({"error": "admin only"}), 403
+    rows = db.query(
+        "SELECT id, nickname, is_admin, is_banned FROM users ORDER BY id"
+    )
+    return jsonify({"users": [
+        {"user_id": r['id'], "nickname": r['nickname'],
+         "is_admin": r['is_admin'], "is_banned": r['is_banned']} for r in rows
+    ]}), 200
 
 # ============================================================
 # SOCKET.IO
@@ -244,31 +470,25 @@ def online_list():
 def on_connect(auth=None):
     sid = request.sid
     device_id = request.args.get('device_id', '').strip()
-    if not device_id:
-        emit('auth_error', {'error': 'device_id required'})
-        return False
-
-    rows = db.query(
-        "SELECT u.id AS user_id, u.nickname, u.is_admin, u.last_read_message_id "
-        "FROM devices d JOIN users u ON u.id = d.user_id WHERE d.device_id = %s",
-        (device_id,)
-    )
-    if not rows:
+    u = user_from_device(device_id)
+    if not u:
         emit('auth_error', {'error': 'device not registered'})
         return False
+    if u['is_banned']:
+        emit('auth_error', {'error': 'banned'})
+        return False
 
-    row = rows[0]
-    user_id = row['user_id']
-    nickname = row['nickname']
-    is_admin = row['is_admin']
-
-    connected[sid] = {'user_id': user_id, 'nickname': nickname, 'is_admin': is_admin}
-    user_sids.setdefault(user_id, set()).add(sid)
+    connected[sid] = {'user_id': u['user_id'], 'nickname': u['nickname'], 'is_admin': u['is_admin']}
+    user_sids.setdefault(u['user_id'], set()).add(sid)
     join_room(ROOM)
 
-    print(f"[+] {nickname} connected ({sid})")
+    print(f"[+] {u['nickname']} connected ({sid})")
     emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
-    emit('me', {'user_id': user_id, 'nickname': nickname, 'is_admin': is_admin})
+    emit('me', {'user_id': u['user_id'], 'nickname': u['nickname'], 'is_admin': u['is_admin']})
+
+    g = db.query("SELECT name, logo_url FROM group_settings WHERE id = 1")
+    if g:
+        emit('group', {'name': g[0]['name'], 'logo_url': g[0]['logo_url']})
 
     rows = db.query(
         "SELECT m.id, m.text, m.created_at, u.id AS user_id, u.nickname "
@@ -278,13 +498,9 @@ def on_connect(auth=None):
     )
     history = list(reversed(rows))
     emit('history', {'messages': [
-        {
-            'id': r['id'],
-            'text': r['text'],
-            'user_id': r['user_id'],
-            'nickname': r['nickname'],
-            'ts': r['created_at'].isoformat() if r['created_at'] else None,
-        } for r in history
+        {'id': r['id'], 'text': r['text'], 'user_id': r['user_id'],
+         'nickname': r['nickname'],
+         'ts': r['created_at'].isoformat() if r['created_at'] else None} for r in history
     ]})
 
 @socketio.on('disconnect')
@@ -330,10 +546,8 @@ def on_message(payload):
         db.put_conn(conn)
 
     emit('message', {
-        'id': msg_id,
-        'text': text,
-        'user_id': info['user_id'],
-        'nickname': info['nickname'],
+        'id': msg_id, 'text': text,
+        'user_id': info['user_id'], 'nickname': info['nickname'],
         'ts': created_at.isoformat() if created_at else None,
     }, to=ROOM)
 
