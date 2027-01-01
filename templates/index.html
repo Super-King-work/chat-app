@@ -114,6 +114,29 @@
         .bubble video.media {
             max-width: 100%; border-radius: 8px; display: block; margin-top: 4px; background: #000;
         }
+        .reactions-row {
+            display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px;
+        }
+        .reaction-badge {
+            display: inline-flex; align-items: center; gap: 3px;
+            padding: 1px 6px; border-radius: 10px;
+            background: rgba(0,0,0,0.35); font-size: 11px;
+            cursor: pointer;
+        }
+        .reaction-badge.on { background: rgba(0, 168, 132, 0.35); }
+
+        .react-picker {
+            position: absolute; z-index: 30;
+            background: #1a2a32; border: 1px solid #2a3942;
+            border-radius: 24px; padding: 4px 6px;
+            display: flex; gap: 2px; box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+        }
+        .react-picker button {
+            background: none; border: none; font-size: 22px;
+            padding: 4px 6px; cursor: pointer; border-radius: 50%;
+            width: auto;
+        }
+        .react-picker button:hover { background: rgba(255,255,255,0.1); }
 
         .unread-bar {
             display: flex; align-items: center; justify-content: center;
@@ -298,6 +321,7 @@
     <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
     <script>
         const DEVICE_KEY = 'chat_device_id';
+        const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
         let mode = 'register';
         let socket = null;
         let me = null;
@@ -305,6 +329,7 @@
         let lastMessageId = 0;
         let atBottom = true;
         let currentView = 'chat';
+        let picker = null;
 
         function getDeviceId() {
             let id = localStorage.getItem(DEVICE_KEY);
@@ -443,6 +468,10 @@
                 const el = document.querySelector(`.bubble[data-id="${d.id}"]`);
                 if (el) el.remove();
             });
+            socket.on('reactions', d => {
+                const el = document.querySelector(`.bubble[data-id="${d.message_id}"]`);
+                if (el) renderReactions(el, d.reactions || []);
+            });
         }
         function switchView(v) {
             currentView = v;
@@ -509,10 +538,92 @@
             if (me && me.is_admin) {
                 const del = document.createElement('span');
                 del.className = 'del'; del.textContent = '×'; del.title = 'Delete message';
-                del.onclick = () => adminDeleteMessage(m.id);
+                del.onclick = (e) => { e.stopPropagation(); adminDeleteMessage(m.id); };
                 div.appendChild(del);
             }
+            const reactRow = document.createElement('div');
+            reactRow.className = 'reactions-row';
+            div.appendChild(reactRow);
+            renderReactions(div, m.reactions || []);
+
+            let pressTimer = null;
+            let longPressed = false;
+            const startPress = (e) => {
+                if (e.target.closest('.del')) return;
+                longPressed = false;
+                pressTimer = setTimeout(() => {
+                    longPressed = true;
+                    openPicker(div, m.id);
+                }, 500);
+            };
+            const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+            div.addEventListener('touchstart', startPress, {passive: true});
+            div.addEventListener('touchend', cancelPress);
+            div.addEventListener('touchmove', cancelPress);
+            div.addEventListener('mousedown', startPress);
+            div.addEventListener('mouseup', cancelPress);
+            div.addEventListener('mouseleave', cancelPress);
+            div.addEventListener('contextmenu', (e) => { e.preventDefault(); openPicker(div, m.id); });
+
             box.appendChild(div);
+        }
+        function renderReactions(bubbleEl, reactions) {
+            const row = bubbleEl.querySelector('.reactions-row');
+            if (!row) return;
+            row.innerHTML = '';
+            reactions.forEach(r => {
+                const b = document.createElement('span');
+                b.className = 'reaction-badge';
+                b.textContent = r.emoji + ' ' + r.count;
+                row.appendChild(b);
+            });
+        }
+        function closePicker() {
+            if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
+            picker = null;
+        }
+        function openPicker(bubbleEl, msgId) {
+            closePicker();
+            const rect = bubbleEl.getBoundingClientRect();
+            picker = document.createElement('div');
+            picker.className = 'react-picker';
+            EMOJIS.forEach(em => {
+                const btn = document.createElement('button');
+                btn.textContent = em;
+                btn.onclick = (e) => {
+                    e.stopPropagation();
+                    reactTo(msgId, em);
+                    closePicker();
+                };
+                picker.appendChild(btn);
+            });
+            document.body.appendChild(picker);
+            const pw = picker.offsetWidth;
+            const ph = picker.offsetHeight;
+            let top = rect.top - ph - 6;
+            if (top < 8) top = rect.bottom + 6;
+            let left = rect.left + rect.width / 2 - pw / 2;
+            if (left < 8) left = 8;
+            if (left + pw > window.innerWidth - 8) left = window.innerWidth - pw - 8;
+            picker.style.top = top + 'px';
+            picker.style.left = left + 'px';
+            picker.style.position = 'fixed';
+        }
+        document.addEventListener('click', (e) => {
+            if (picker && !picker.contains(e.target)) closePicker();
+        });
+        document.addEventListener('scroll', () => closePicker(), true);
+        async function reactTo(msgId, emoji) {
+            try {
+                const r = await fetch('/api/react', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ device_id: getDeviceId(), message_id: msgId, emoji })
+                });
+                if (!r.ok) {
+                    const d = await r.json();
+                    console.log('[react] failed', d.error);
+                }
+            } catch (e) { console.log('[react] error', e); }
         }
         function sendMessage() {
             const input = document.getElementById('msgInput');
