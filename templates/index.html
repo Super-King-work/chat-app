@@ -106,6 +106,12 @@
             font-size: 10px; color: #ff6b6b; cursor: pointer; opacity: 0.6;
         }
         .bubble .del:hover { opacity: 1; }
+        .bubble img.media {
+            max-width: 100%; border-radius: 8px; display: block; margin-top: 4px; cursor: pointer;
+        }
+        .bubble video.media {
+            max-width: 100%; border-radius: 8px; display: block; margin-top: 4px; background: #000;
+        }
 
         .unread-bar {
             display: flex; align-items: center; justify-content: center;
@@ -118,11 +124,39 @@
         .composer {
             display: flex; gap: 8px; padding: 10px 12px;
             background: #111b21; border-top: 1px solid #2a3942;
+            align-items: center;
         }
         .composer input {
             flex: 1; margin: 0; padding: 12px 14px; border-radius: 20px;
         }
         .composer button { width: auto; padding: 12px 18px; border-radius: 20px; }
+        .attach-btn {
+            width: 42px; height: 42px; padding: 0; border-radius: 50%;
+            background: #2a3942; border: none; color: #e9edef;
+            font-size: 20px; cursor: pointer; display: flex;
+            align-items: center; justify-content: center; flex-shrink: 0;
+        }
+        .attach-btn:hover { background: #3a4952; }
+
+        .media-view {
+            flex: 1; overflow-y: auto; padding: 12px;
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+            gap: 8px; align-content: start;
+        }
+        .media-item {
+            position: relative; border-radius: 10px; overflow: hidden;
+            background: #111b21; aspect-ratio: 1; cursor: pointer;
+        }
+        .media-item img, .media-item video {
+            width: 100%; height: 100%; object-fit: cover; display: block;
+        }
+        .media-item .meta {
+            position: absolute; bottom: 0; left: 0; right: 0;
+            padding: 6px 8px; background: linear-gradient(transparent, rgba(0,0,0,0.85));
+            font-size: 10px; color: #e9edef;
+        }
+
+        .view-toggle { display: flex; gap: 6px; }
 
         .modal-bg {
             position: fixed; inset: 0; background: rgba(0,0,0,0.7);
@@ -151,6 +185,16 @@
         }
         .row button:hover { color: #e9edef; border-color: #3a4952; }
         .row button.danger:hover { color: #ff6b6b; border-color: #ff6b6b; }
+
+        .lightbox {
+            position: fixed; inset: 0; z-index: 20;
+            background: rgba(0,0,0,0.95);
+            display: flex; align-items: center; justify-content: center;
+            padding: 20px; cursor: pointer;
+        }
+        .lightbox img, .lightbox video {
+            max-width: 100%; max-height: 100%; border-radius: 8px;
+        }
     </style>
 </head>
 <body>
@@ -185,16 +229,25 @@
                 <div class="online" id="onlineCount">0 online</div>
             </div>
             <div class="spacer"></div>
+            <div class="view-toggle">
+                <button class="icon-btn" id="chatViewBtn" onclick="switchView('chat')">Chat</button>
+                <button class="icon-btn" id="mediaViewBtn" onclick="switchView('media')">Media</button>
+            </div>
             <button class="icon-btn" onclick="openSettings()">⚙</button>
             <button class="icon-btn" onclick="openAdmin()" id="adminBtn" style="display:none;">Admin</button>
             <button class="icon-btn" onclick="signOut()">Exit</button>
         </div>
         <div class="online-strip" id="onlineStrip"></div>
+
         <div class="messages" id="messages"></div>
+        <div class="media-view hidden" id="mediaView"></div>
+
         <div class="unread-bar hidden" id="unreadBar" onclick="jumpToBottom()">
             <span id="unreadText">0 new messages</span>
         </div>
         <div class="composer">
+            <input type="file" id="fileInput" class="hidden" accept="image/*,video/*" onchange="sendMedia()">
+            <button class="attach-btn" onclick="document.getElementById('fileInput').click()" title="Attach">+</button>
             <input id="msgInput" maxlength="2000" placeholder="Type a message" autocomplete="off">
             <button class="primary" id="sendBtn" onclick="sendMessage()">Send</button>
         </div>
@@ -218,7 +271,7 @@
             <div id="setPassMsg" class="msg"></div>
 
             <h3>Backup</h3>
-            <button class="primary" onclick="downloadBackup()">Download my backup</button>
+            <button class="primary" onclick="downloadBackup()">Download room backup</button>
             <div id="backupMsg" class="msg"></div>
 
             <h3>Delete account</h3>
@@ -230,7 +283,6 @@
         </div>
     </div>
 
-    <!-- DELETE CONFIRM MODAL -->
     <div class="modal-bg hidden" id="deleteModal">
         <div class="modal">
             <button class="close" onclick="closeModal('deleteModal')">×</button>
@@ -244,21 +296,17 @@
         </div>
     </div>
 
-    <!-- ADMIN MODAL -->
     <div class="modal-bg hidden" id="adminModal">
         <div class="modal">
             <button class="close" onclick="closeModal('adminModal')">×</button>
             <h2>Admin panel</h2>
-
             <h3>Group name</h3>
             <input id="grpNameInput" maxlength="40" placeholder="group name">
             <button class="primary" onclick="setGroupName()">Save name</button>
-
             <h3>Group logo</h3>
             <input id="grpLogoFile" type="file" accept="image/*">
             <button class="primary" onclick="uploadLogo()">Upload logo</button>
             <div id="grpMsg" class="msg"></div>
-
             <h3>Users</h3>
             <div id="adminUserList"></div>
         </div>
@@ -273,6 +321,7 @@
         let unreadCount = 0;
         let lastMessageId = 0;
         let atBottom = true;
+        let currentView = 'chat';
 
         function getDeviceId() {
             let id = localStorage.getItem(DEVICE_KEY);
@@ -397,20 +446,76 @@
             socket.on('message', m => {
                 addBubble(m);
                 lastMessageId = Math.max(lastMessageId, m.id);
-                const box = document.getElementById('messages');
-                if (atBottom) {
-                    box.scrollTop = box.scrollHeight;
-                    socket.emit('read', { message_id: m.id });
+                if (currentView === 'chat') {
+                    const box = document.getElementById('messages');
+                    if (atBottom) {
+                        box.scrollTop = box.scrollHeight;
+                        socket.emit('read', { message_id: m.id });
+                    } else {
+                        unreadCount++;
+                        document.getElementById('unreadText').textContent = unreadCount + ' new message' + (unreadCount > 1 ? 's' : '');
+                        document.getElementById('unreadBar').classList.remove('hidden');
+                    }
                 } else {
-                    unreadCount++;
-                    document.getElementById('unreadText').textContent = unreadCount + ' new message' + (unreadCount > 1 ? 's' : '');
-                    document.getElementById('unreadBar').classList.remove('hidden');
+                    loadMedia();
                 }
             });
             socket.on('message_deleted', d => {
                 const el = document.querySelector(`.bubble[data-id="${d.id}"]`);
                 if (el) el.remove();
             });
+        }
+        function switchView(v) {
+            currentView = v;
+            document.getElementById('messages').classList.toggle('hidden', v !== 'chat');
+            document.getElementById('mediaView').classList.toggle('hidden', v !== 'media');
+            document.getElementById('chatViewBtn').style.color = v === 'chat' ? '#e9edef' : '#8696a0';
+            document.getElementById('mediaViewBtn').style.color = v === 'media' ? '#e9edef' : '#8696a0';
+            if (v === 'media') loadMedia();
+        }
+        async function loadMedia() {
+            try {
+                const r = await fetch('/api/media/list?device_id=' + encodeURIComponent(getDeviceId()));
+                const d = await r.json();
+                if (!r.ok) return;
+                const box = document.getElementById('mediaView');
+                box.innerHTML = '';
+                if (!d.items.length) {
+                    box.innerHTML = '<p style="color:#8696a0;font-size:13px;grid-column:1/-1;text-align:center;padding:20px;">No media yet.</p>';
+                    return;
+                }
+                d.items.forEach(it => {
+                    const el = document.createElement('div');
+                    el.className = 'media-item';
+                    if (it.type === 'image') {
+                        const img = document.createElement('img');
+                        img.src = it.url; img.loading = 'lazy';
+                        img.onclick = () => openLightbox(it.url, 'image');
+                        el.appendChild(img);
+                    } else {
+                        const v = document.createElement('video');
+                        v.src = it.url; v.muted = true; v.preload = 'metadata';
+                        v.onclick = () => openLightbox(it.url, 'video');
+                        el.appendChild(v);
+                    }
+                    const meta = document.createElement('div');
+                    meta.className = 'meta';
+                    meta.textContent = it.nickname;
+                    el.appendChild(meta);
+                    box.appendChild(el);
+                });
+            } catch (e) { console.log('[media] load error', e); }
+        }
+        function openLightbox(url, type) {
+            const lb = document.createElement('div');
+            lb.className = 'lightbox';
+            if (type === 'image') {
+                const img = document.createElement('img'); img.src = url; lb.appendChild(img);
+            } else {
+                const v = document.createElement('video'); v.src = url; v.controls = true; v.autoplay = true; lb.appendChild(v);
+            }
+            lb.onclick = () => lb.remove();
+            document.body.appendChild(lb);
         }
         function renderOnlineStrip(users) {
             const strip = document.getElementById('onlineStrip');
@@ -433,10 +538,27 @@
             div.dataset.id = m.id;
             const who = document.createElement('div'); who.className = 'who';
             who.textContent = mine ? 'You' : m.nickname;
-            const txt = document.createElement('div'); txt.textContent = m.text;
+            div.appendChild(who);
+
+            if (m.media_url) {
+                if (m.media_type === 'image') {
+                    const img = document.createElement('img');
+                    img.className = 'media'; img.src = m.media_url; img.loading = 'lazy';
+                    img.onclick = () => openLightbox(m.media_url, 'image');
+                    div.appendChild(img);
+                } else if (m.media_type === 'video') {
+                    const v = document.createElement('video');
+                    v.className = 'media'; v.src = m.media_url; v.controls = true; v.preload = 'metadata';
+                    div.appendChild(v);
+                }
+            }
+            if (m.text) {
+                const txt = document.createElement('div'); txt.textContent = m.text;
+                div.appendChild(txt);
+            }
             const ts = document.createElement('div'); ts.className = 'ts';
             ts.textContent = m.ts ? new Date(m.ts).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '';
-            div.appendChild(who); div.appendChild(txt); div.appendChild(ts);
+            div.appendChild(ts);
             if (me && me.is_admin) {
                 const del = document.createElement('span');
                 del.className = 'del'; del.textContent = '×'; del.title = 'Delete message';
@@ -451,6 +573,31 @@
             if (!text || !socket) return;
             socket.emit('message', { text });
             input.value = '';
+        }
+        async function sendMedia() {
+            const fi = document.getElementById('fileInput');
+            const f = fi.files[0];
+            if (!f) return;
+            if (f.size > 20 * 1024 * 1024) {
+                alert('File too large (max 20 MB).');
+                fi.value = '';
+                return;
+            }
+            const caption = document.getElementById('msgInput').value.trim();
+            const fd = new FormData();
+            fd.append('device_id', getDeviceId());
+            fd.append('file', f);
+            if (caption) fd.append('caption', caption);
+            try {
+                const r = await fetch('/api/media', { method: 'POST', body: fd });
+                const d = await r.json();
+                if (!r.ok) { alert(d.error || 'upload failed'); fi.value = ''; return; }
+                fi.value = '';
+                document.getElementById('msgInput').value = '';
+            } catch (e) {
+                alert('upload failed');
+                fi.value = '';
+            }
         }
         function jumpToBottom() {
             const box = document.getElementById('messages');
@@ -470,7 +617,6 @@
                 if (lastMessageId > 0 && socket) socket.emit('read', { message_id: lastMessageId });
             }
         });
-
         function openSettings() {
             document.getElementById('setNickInput').value = me ? me.nickname : '';
             document.getElementById('setNickMsg').textContent = '';
@@ -515,9 +661,8 @@
         }
         function downloadBackup() {
             const msg = document.getElementById('backupMsg');
-            const url = '/api/backup?device_id=' + encodeURIComponent(getDeviceId());
             const a = document.createElement('a');
-            a.href = url;
+            a.href = '/api/backup?device_id=' + encodeURIComponent(getDeviceId());
             a.download = '';
             document.body.appendChild(a);
             a.click();
@@ -534,9 +679,7 @@
         async function confirmDelete() {
             const confirm = document.getElementById('deleteConfirmInput').value.trim();
             const msg = document.getElementById('deleteMsg');
-            if (confirm !== 'DELETE') {
-                msg.className = 'msg err'; msg.textContent = 'Type DELETE exactly.'; return;
-            }
+            if (confirm !== 'DELETE') { msg.className = 'msg err'; msg.textContent = 'Type DELETE exactly.'; return; }
             try {
                 const r = await fetch('/api/delete-account', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -550,8 +693,6 @@
                 show('authScreen');
             } catch (e) { msg.className = 'msg err'; msg.textContent = 'network error'; }
         }
-
-        // ---- admin ----
         async function openAdmin() {
             document.getElementById('grpMsg').textContent = '';
             document.getElementById('adminModal').classList.remove('hidden');
@@ -593,10 +734,8 @@
                 const box = document.getElementById('adminUserList');
                 box.innerHTML = '';
                 d.users.forEach(u => {
-                    const row = document.createElement('div');
-                    row.className = 'row';
-                    const who = document.createElement('div');
-                    who.className = 'who'; who.textContent = u.nickname;
+                    const row = document.createElement('div'); row.className = 'row';
+                    const who = document.createElement('div'); who.className = 'who'; who.textContent = u.nickname;
                     const badges = document.createElement('div');
                     if (u.is_admin) { const b = document.createElement('span'); b.className = 'badge admin'; b.textContent = 'admin'; badges.appendChild(b); }
                     if (u.is_banned) { const b = document.createElement('span'); b.className = 'badge banned'; b.textContent = 'banned'; badges.appendChild(b); }
@@ -628,7 +767,6 @@
             });
             if (!r.ok) { const d = await r.json(); alert(d.error || 'failed'); }
         }
-
         async function signOut() {
             const device_id = getDeviceId();
             if (socket) socket.disconnect();
@@ -643,10 +781,8 @@
             document.getElementById('passInput').value = '';
             document.getElementById('authMsg').textContent = '';
         }
-
         document.getElementById('passInput').addEventListener('keydown', e => { if (e.key === 'Enter') submitAuth(); });
         document.getElementById('msgInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendMessage(); });
-
         boot();
     </script>
 </body>
