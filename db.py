@@ -46,11 +46,13 @@ def init_schema():
                     nickname_lower TEXT UNIQUE NOT NULL,
                     password_hash TEXT,
                     is_admin BOOLEAN DEFAULT FALSE,
+                    is_banned BOOLEAN DEFAULT FALSE,
                     last_read_message_id BIGINT DEFAULT 0,
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE;
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN DEFAULT FALSE;
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_read_message_id BIGINT DEFAULT 0;
                 CREATE TABLE IF NOT EXISTS devices (
                     id SERIAL PRIMARY KEY,
@@ -64,10 +66,20 @@ def init_schema():
                     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     text TEXT NOT NULL,
                     deleted_at TIMESTAMPTZ,
+                    deleted_by INTEGER REFERENCES users(id),
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id);
                 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room, id DESC);
+                CREATE TABLE IF NOT EXISTS group_settings (
+                    id INTEGER PRIMARY KEY DEFAULT 1,
+                    name TEXT DEFAULT 'Friends',
+                    logo_url TEXT,
+                    updated_at TIMESTAMPTZ DEFAULT now(),
+                    CONSTRAINT single_row CHECK (id = 1)
+                );
+                INSERT INTO group_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
             """)
         conn.commit()
     finally:
