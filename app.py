@@ -1,4 +1,4 @@
-]# language: Python, file: app.py, target: Render / gunicorn gthread
+# language: Python, file: app.py, target: Render / gunicorn gthread
 # Start command: gunicorn --worker-class gthread --threads 4 -w 1 app:app --bind 0.0.0.0:$PORT
 
 import os
