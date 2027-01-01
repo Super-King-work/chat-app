@@ -44,8 +44,10 @@ def init_schema():
                     id SERIAL PRIMARY KEY,
                     nickname TEXT UNIQUE NOT NULL,
                     nickname_lower TEXT UNIQUE NOT NULL,
+                    password_hash TEXT,
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
                 CREATE TABLE IF NOT EXISTS devices (
                     id SERIAL PRIMARY KEY,
                     device_id TEXT UNIQUE NOT NULL,
