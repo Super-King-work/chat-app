@@ -1,4 +1,4 @@
-# language: Python, file: app.py, target: Render / gunicorn gthread
+]# language: Python, file: app.py, target: Render / gunicorn gthread
 # Start command: gunicorn --worker-class gthread --threads 4 -w 1 app:app --bind 0.0.0.0:$PORT
 
 import os
@@ -24,6 +24,8 @@ NICK_RE = re.compile(r'^[A-Za-z0-9_]{3,20}$')
 MIN_PASS = 4
 MAX_MSG = 2000
 MAX_LOGO = 2 * 1024 * 1024
+MAX_IMAGE = 5 * 1024 * 1024
+MAX_VIDEO = 20 * 1024 * 1024
 ROOM = 'lobby'
 OWNER = 'dj_admin'
 RETENTION_DAYS = int(os.environ.get('RETENTION_DAYS', '90'))
@@ -256,7 +258,7 @@ def api_change_username():
     return jsonify({"ok": True, "nickname": new_nick}), 200
 
 # ------------------------------------------------------------
-# /api/delete-account — confirmation handled client-side
+# /api/delete-account
 # ------------------------------------------------------------
 @app.route('/api/delete-account', methods=['POST'])
 def api_delete_account():
@@ -273,13 +275,10 @@ def api_delete_account():
         return jsonify({"error": "confirmation required"}), 400
 
     uid = u['user_id']
-    # mark their messages as authored by a deleted account, keep them
     db.query("UPDATE messages SET deleted_author = TRUE, user_id = NULL WHERE user_id = %s",
              (uid,), fetch=False)
-    # delete user — devices cascade, messages already nulled
     db.query("DELETE FROM users WHERE id = %s", (uid,), fetch=False)
 
-    # drop live sockets for this user
     for sid, info in list(connected.items()):
         if info['user_id'] == uid:
             socketio.emit('kicked', {'reason': 'account deleted'}, to=sid)
@@ -319,7 +318,7 @@ def api_signout():
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
-# /api/backup — JSON export for any user (own messages) or admin (full room)
+# /api/backup — full room for everyone
 # ------------------------------------------------------------
 @app.route('/api/backup', methods=['GET'])
 def api_backup():
@@ -329,7 +328,7 @@ def api_backup():
         return jsonify({"error": "not authenticated"}), 401
 
     rows = db.query(
-        "SELECT m.id, m.text, m.created_at, m.deleted_author, "
+        "SELECT m.id, m.text, m.media_key, m.media_type, m.media_name, m.created_at, m.deleted_author, "
         "COALESCE(u.nickname, 'deleted user') AS nickname "
         "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
         "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id",
@@ -343,15 +342,106 @@ def api_backup():
         "retention_days": RETENTION_DAYS,
         "messages": [
             {"id": r['id'], "nickname": r['nickname'], "text": r['text'],
+             "media_type": r['media_type'], "media_name": r['media_name'],
              "ts": r['created_at'].isoformat() if r['created_at'] else None}
             for r in rows
         ],
     }
-
     buf = BytesIO(json.dumps(payload, indent=2).encode('utf-8'))
     buf.seek(0)
     fname = f"backup_{u['nickname']}_{__import__('datetime').datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.json"
     return send_file(buf, mimetype='application/json', as_attachment=True, download_name=fname)
+
+# ============================================================
+# MEDIA MESSAGES
+# ============================================================
+@app.route('/api/media', methods=['POST'])
+def api_media():
+    device_id = request.form.get('device_id', '').strip()
+    caption = (request.form.get('caption') or '').strip()
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+
+    f = request.files.get('file')
+    if not f:
+        return jsonify({"error": "file required"}), 400
+
+    ctype = f.mimetype or ''
+    if ctype.startswith('image/'):
+        if ctype not in ('image/png', 'image/jpeg', 'image/webp', 'image/gif'):
+            return jsonify({"error": "unsupported image type"}), 400
+        cap = MAX_IMAGE
+        media_type = 'image'
+    elif ctype.startswith('video/'):
+        if ctype not in ('video/mp4', 'video/webm', 'video/quicktime'):
+            return jsonify({"error": "unsupported video type"}), 400
+        cap = MAX_VIDEO
+        media_type = 'video'
+    else:
+        return jsonify({"error": "image or video only"}), 400
+
+    data = f.read()
+    if len(data) > cap:
+        return jsonify({"error": f"file too large (max {cap // (1024*1024)} MB)"}), 400
+
+    ext = ctype.split('/')[-1].replace('jpeg', 'jpg')
+    key = f"media/{uuid.uuid4().hex}.{ext}"
+    b2.upload_bytes(key, data, ctype)
+
+    conn = db.get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO messages (room, user_id, text, media_key, media_type, media_name) "
+                "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id, created_at",
+                (ROOM, u['user_id'], caption, key, media_type, f.filename or 'file')
+            )
+            msg_id, created_at = cur.fetchone()
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        b2.delete_key(key)
+        return jsonify({"error": f"insert failed: {e}"}), 500
+    finally:
+        db.put_conn(conn)
+
+    url = b2.signed_url(key, expires=3600)
+    payload = {
+        'id': msg_id,
+        'text': caption,
+        'media_type': media_type,
+        'media_url': url,
+        'media_name': f.filename or 'file',
+        'user_id': u['user_id'],
+        'nickname': u['nickname'],
+        'ts': created_at.isoformat() if created_at else None,
+    }
+    emit('message', payload, to=ROOM)
+    return jsonify({"ok": True, "message": payload}), 201
+
+@app.route('/api/media/list', methods=['GET'])
+def api_media_list():
+    device_id = request.args.get('device_id', '').strip()
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    rows = db.query(
+        "SELECT m.id, m.media_key, m.media_type, m.media_name, m.created_at, "
+        "COALESCE(u.nickname, 'deleted user') AS nickname "
+        "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
+        "WHERE m.room = %s AND m.deleted_at IS NULL AND m.media_key IS NOT NULL "
+        "ORDER BY m.id DESC LIMIT 100",
+        (ROOM,)
+    )
+    return jsonify({"items": [
+        {"id": r['id'], "type": r['media_type'], "name": r['media_name'],
+         "nickname": r['nickname'],
+         "url": b2.signed_url(r['media_key'], expires=3600),
+         "ts": r['created_at'].isoformat() if r['created_at'] else None}
+        for r in rows
+    ]}), 200
+
 # ============================================================
 # GROUP SETTINGS
 # ============================================================
@@ -427,8 +517,11 @@ def admin_delete_message():
     msg_id = body.get('message_id')
     if not msg_id:
         return jsonify({"error": "message_id required"}), 400
+    rows = db.query("SELECT media_key FROM messages WHERE id = %s", (msg_id,))
     db.query("UPDATE messages SET deleted_at = now(), deleted_by = %s WHERE id = %s",
              (u['user_id'], msg_id), fetch=False)
+    if rows and rows[0]['media_key']:
+        b2.delete_key(rows[0]['media_key'])
     emit('message_deleted', {'id': msg_id}, broadcast=True)
     return jsonify({"ok": True}), 200
 
@@ -540,6 +633,21 @@ def online_list():
         seen[info['user_id']] = info['nickname']
     return [{"user_id": uid, "nickname": nick} for uid, nick in seen.items()]
 
+def serialize_message(r):
+    url = None
+    if r.get('media_key'):
+        url = b2.signed_url(r['media_key'], expires=3600)
+    return {
+        'id': r['id'],
+        'text': r['text'] or '',
+        'media_type': r.get('media_type'),
+        'media_url': url,
+        'media_name': r.get('media_name'),
+        'user_id': r.get('user_id'),
+        'nickname': r['nickname'],
+        'ts': r['created_at'].isoformat() if r.get('created_at') else None,
+    }
+
 @socketio.on('connect')
 def on_connect(auth=None):
     sid = request.sid
@@ -568,18 +676,14 @@ def on_connect(auth=None):
         })
 
     rows = db.query(
-        "SELECT m.id, m.text, m.created_at, m.user_id, m.deleted_author, "
-        "COALESCE(u.nickname, 'deleted user') AS nickname "
+        "SELECT m.id, m.text, m.media_key, m.media_type, m.media_name, m.created_at, "
+        "m.user_id, m.deleted_author, COALESCE(u.nickname, 'deleted user') AS nickname "
         "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
         "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT 50",
         (ROOM,)
     )
     history = list(reversed(rows))
-    emit('history', {'messages': [
-        {'id': r['id'], 'text': r['text'], 'user_id': r['user_id'],
-         'nickname': r['nickname'],
-         'ts': r['created_at'].isoformat() if r['created_at'] else None} for r in history
-    ]})
+    emit('history', {'messages': [serialize_message(r) for r in history]})
 
 @socketio.on('disconnect')
 def on_disconnect(reason=None):
@@ -625,6 +729,7 @@ def on_message(payload):
 
     emit('message', {
         'id': msg_id, 'text': text,
+        'media_type': None, 'media_url': None, 'media_name': None,
         'user_id': info['user_id'], 'nickname': info['nickname'],
         'ts': created_at.isoformat() if created_at else None,
     }, to=ROOM)
