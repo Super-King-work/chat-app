@@ -4,7 +4,9 @@
 import os
 import re
 import uuid
-from flask import Flask, render_template, jsonify, request
+import json
+from io import BytesIO
+from flask import Flask, render_template, jsonify, request, send_file
 from flask_socketio import SocketIO, join_room, emit
 from werkzeug.security import generate_password_hash, check_password_hash
 import db
@@ -24,6 +26,7 @@ MAX_MSG = 2000
 MAX_LOGO = 2 * 1024 * 1024
 ROOM = 'lobby'
 OWNER = 'dj_admin'
+RETENTION_DAYS = int(os.environ.get('RETENTION_DAYS', '90'))
 
 connected = {}
 user_sids = {}
@@ -253,6 +256,42 @@ def api_change_username():
     return jsonify({"ok": True, "nickname": new_nick}), 200
 
 # ------------------------------------------------------------
+# /api/delete-account — confirmation handled client-side
+# ------------------------------------------------------------
+@app.route('/api/delete-account', methods=['POST'])
+def api_delete_account():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    confirm = body.get('confirm') or ''
+
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    if u['nickname'].lower() == OWNER:
+        return jsonify({"error": "cannot delete dj_admin account"}), 403
+    if confirm != 'DELETE':
+        return jsonify({"error": "confirmation required"}), 400
+
+    uid = u['user_id']
+    # mark their messages as authored by a deleted account, keep them
+    db.query("UPDATE messages SET deleted_author = TRUE, user_id = NULL WHERE user_id = %s",
+             (uid,), fetch=False)
+    # delete user — devices cascade, messages already nulled
+    db.query("DELETE FROM users WHERE id = %s", (uid,), fetch=False)
+
+    # drop live sockets for this user
+    for sid, info in list(connected.items()):
+        if info['user_id'] == uid:
+            socketio.emit('kicked', {'reason': 'account deleted'}, to=sid)
+            connected.pop(sid, None)
+    s = user_sids.pop(uid, None)
+    if s:
+        s.clear()
+    emit('presence', {'online': len(user_sids), 'users': online_list()}, broadcast=True)
+
+    return jsonify({"ok": True}), 200
+
+# ------------------------------------------------------------
 # /api/unread
 # ------------------------------------------------------------
 @app.route('/api/unread', methods=['GET'])
@@ -279,6 +318,58 @@ def api_signout():
         db.query("DELETE FROM devices WHERE device_id = %s", (device_id,), fetch=False)
     return jsonify({"ok": True}), 200
 
+# ------------------------------------------------------------
+# /api/backup — JSON export for any user (own messages) or admin (full room)
+# ------------------------------------------------------------
+@app.route('/api/backup', methods=['GET'])
+def api_backup():
+    device_id = request.args.get('device_id', '').strip()
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+
+    if u['is_admin']:
+        rows = db.query(
+            "SELECT m.id, m.text, m.created_at, m.deleted_author, "
+            "COALESCE(u.nickname, 'deleted user') AS nickname "
+            "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
+            "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id",
+            (ROOM,)
+        )
+        payload = {
+            "exported_at": __import__('datetime').datetime.utcnow().isoformat(),
+            "scope": "full_room",
+            "room": ROOM,
+            "retention_days": RETENTION_DAYS,
+            "messages": [
+                {"id": r['id'], "nickname": r['nickname'], "text": r['text'],
+                 "ts": r['created_at'].isoformat() if r['created_at'] else None}
+                for r in rows
+            ],
+        }
+    else:
+        rows = db.query(
+            "SELECT id, text, created_at FROM messages "
+            "WHERE room = %s AND user_id = %s AND deleted_at IS NULL ORDER BY id",
+            (ROOM, u['user_id'])
+        )
+        payload = {
+            "exported_at": __import__('datetime').datetime.utcnow().isoformat(),
+            "scope": "own_messages",
+            "room": ROOM,
+            "nickname": u['nickname'],
+            "messages": [
+                {"id": r['id'], "text": r['text'],
+                 "ts": r['created_at'].isoformat() if r['created_at'] else None}
+                for r in rows
+            ],
+        }
+
+    buf = BytesIO(json.dumps(payload, indent=2).encode('utf-8'))
+    buf.seek(0)
+    fname = f"backup_{u['nickname']}_{__import__('datetime').datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.json"
+    return send_file(buf, mimetype='application/json', as_attachment=True, download_name=fname)
+
 # ============================================================
 # GROUP SETTINGS
 # ============================================================
@@ -288,7 +379,8 @@ def api_group_get():
     g = rows[0] if rows else {"name": "Friends", "logo_key": None}
     return jsonify({
         "name": g['name'],
-        "logo_url": b2.signed_url(g['logo_key']) if g['logo_key'] else None
+        "logo_url": b2.signed_url(g['logo_key']) if g['logo_key'] else None,
+        "retention_days": RETENTION_DAYS
     }), 200
 
 @app.route('/api/group', methods=['POST'])
@@ -494,8 +586,9 @@ def on_connect(auth=None):
         })
 
     rows = db.query(
-        "SELECT m.id, m.text, m.created_at, u.id AS user_id, u.nickname "
-        "FROM messages m JOIN users u ON u.id = m.user_id "
+        "SELECT m.id, m.text, m.created_at, m.user_id, m.deleted_author, "
+        "COALESCE(u.nickname, 'deleted user') AS nickname "
+        "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
         "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT 50",
         (ROOM,)
     )
