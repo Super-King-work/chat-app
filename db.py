@@ -63,14 +63,16 @@ def init_schema():
                 CREATE TABLE IF NOT EXISTS messages (
                     id BIGSERIAL PRIMARY KEY,
                     room TEXT NOT NULL,
-                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
                     text TEXT NOT NULL,
                     deleted_at TIMESTAMPTZ,
                     deleted_by INTEGER REFERENCES users(id),
+                    deleted_author BOOLEAN DEFAULT FALSE,
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id);
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_author BOOLEAN DEFAULT FALSE;
                 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room, id DESC);
                 CREATE TABLE IF NOT EXISTS group_settings (
                     id INTEGER PRIMARY KEY DEFAULT 1,
@@ -82,6 +84,40 @@ def init_schema():
                 ALTER TABLE group_settings ADD COLUMN IF NOT EXISTS logo_key TEXT;
                 INSERT INTO group_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
             """)
+            # migrate messages.user_id: drop old CASCADE fk, re-add SET NULL
+            cur.execute("""
+                DO $$
+                DECLARE
+                    cname TEXT;
+                BEGIN
+                    SELECT conname INTO cname
+                    FROM pg_constraint
+                    WHERE conrelid = 'messages'::regclass
+                      AND contype = 'f'
+                      AND confrelid = 'users'::regclass
+                      AND pg_get_constraintdef(oid) LIKE '%user_id%';
+                    IF cname IS NOT NULL THEN
+                        EXECUTE 'ALTER TABLE messages DROP CONSTRAINT ' || quote_ident(cname);
+                    END IF;
+                END $$;
+            """)
+            cur.execute("""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conrelid = 'messages'::regclass
+                          AND contype = 'f'
+                          AND confrelid = 'users'::regclass
+                          AND pg_get_constraintdef(oid) LIKE '%ON DELETE SET NULL%'
+                    ) THEN
+                        ALTER TABLE messages
+                        ADD CONSTRAINT messages_user_id_fkey
+                        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL;
+                    END IF;
+                END $$;
+            """)
+            cur.execute("ALTER TABLE messages ALTER COLUMN user_id DROP NOT NULL;")
         conn.commit()
     finally:
         put_conn(conn)
