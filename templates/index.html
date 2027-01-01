@@ -40,11 +40,12 @@
             border: none; border-radius: 12px; font-size: 15px; font-weight: 600; cursor: pointer;
         }
         button.primary:disabled { opacity: 0.55; cursor: default; }
-        button.ghost {
+        button.danger {
             width: 100%; padding: 12px; background: transparent;
-            border: 1px solid #2a3942; color: #8696a0;
-            border-radius: 12px; font-size: 13px; cursor: pointer; margin-top: 8px;
+            border: 1px solid #ff6b6b; color: #ff6b6b;
+            border-radius: 12px; font-size: 13px; font-weight: 600; cursor: pointer; margin-top: 8px;
         }
+        button.danger:hover { background: rgba(255, 107, 107, 0.1); }
         .msg { font-size: 13px; margin-top: 12px; min-height: 18px; }
         .msg.err { color: #ff6b6b; }
         .msg.ok { color: #00a884; }
@@ -102,8 +103,7 @@
         .bubble .ts { font-size: 10px; color: #8696a0; margin-top: 3px; text-align: right; }
         .bubble .del {
             position: absolute; top: 4px; right: 6px;
-            font-size: 10px; color: #ff6b6b; cursor: pointer;
-            opacity: 0.6;
+            font-size: 10px; color: #ff6b6b; cursor: pointer; opacity: 0.6;
         }
         .bubble .del:hover { opacity: 1; }
 
@@ -122,16 +122,12 @@
         .composer input {
             flex: 1; margin: 0; padding: 12px 14px; border-radius: 20px;
         }
-        .composer button {
-            width: auto; padding: 12px 18px; border-radius: 20px;
-        }
+        .composer button { width: auto; padding: 12px 18px; border-radius: 20px; }
 
-        /* modal */
         .modal-bg {
             position: fixed; inset: 0; background: rgba(0,0,0,0.7);
             backdrop-filter: blur(6px); z-index: 10;
-            display: flex; align-items: center; justify-content: center;
-            padding: 20px;
+            display: flex; align-items: center; justify-content: center; padding: 20px;
         }
         .modal {
             width: 100%; max-width: 420px; background: #111b21;
@@ -146,16 +142,12 @@
         }
         .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
         .row .who { flex: 1; font-size: 13px; }
-        .row .badge {
-            font-size: 10px; padding: 2px 6px; border-radius: 6px;
-            background: #1a2a32; color: #8696a0;
-        }
+        .row .badge { font-size: 10px; padding: 2px 6px; border-radius: 6px; background: #1a2a32; color: #8696a0; }
         .row .badge.admin { background: #3a2a00; color: #ffd700; }
         .row .badge.banned { background: #3a0000; color: #ff6b6b; }
         .row button {
             padding: 5px 9px; font-size: 11px; border-radius: 6px;
-            background: transparent; border: 1px solid #2a3942;
-            color: #8696a0; cursor: pointer;
+            background: transparent; border: 1px solid #2a3942; color: #8696a0; cursor: pointer;
         }
         .row button:hover { color: #e9edef; border-color: #3a4952; }
         .row button.danger:hover { color: #ff6b6b; border-color: #ff6b6b; }
@@ -224,6 +216,31 @@
             <input id="setNewPass" type="password" placeholder="new password">
             <button class="primary" onclick="changePassword()">Update password</button>
             <div id="setPassMsg" class="msg"></div>
+
+            <h3>Backup</h3>
+            <button class="primary" onclick="downloadBackup()">Download my backup</button>
+            <div id="backupMsg" class="msg"></div>
+
+            <h3>Delete account</h3>
+            <p style="font-size:12px;color:#8696a0;margin-bottom:10px;line-height:1.5;">
+                This removes your account and all devices. Your nickname becomes available to others.
+                Your messages stay in history as "deleted user". Cannot be undone.
+            </p>
+            <button class="danger" onclick="openDeleteModal()">Delete my account</button>
+        </div>
+    </div>
+
+    <!-- DELETE CONFIRM MODAL -->
+    <div class="modal-bg hidden" id="deleteModal">
+        <div class="modal">
+            <button class="close" onclick="closeModal('deleteModal')">×</button>
+            <h2>Delete account?</h2>
+            <p style="font-size:13px;color:#8696a0;line-height:1.5;margin-bottom:16px;">
+                Type <strong style="color:#ff6b6b;">DELETE</strong> to confirm. This cannot be undone.
+            </p>
+            <input id="deleteConfirmInput" placeholder="DELETE" autocomplete="off">
+            <button class="danger" onclick="confirmDelete()">Permanently delete</button>
+            <div id="deleteMsg" class="msg"></div>
         </div>
     </div>
 
@@ -349,12 +366,10 @@
             socket.on('kicked', d => {
                 alert('You were ' + (d.reason || 'removed'));
                 if (socket) socket.disconnect();
+                localStorage.removeItem(DEVICE_KEY);
                 show('authScreen');
             });
-            socket.on('me', d => {
-                me = d;
-                document.getElementById('myNick') && (document.getElementById('myNick').textContent = d.nickname);
-            });
+            socket.on('me', d => { me = d; });
             socket.on('presence', d => {
                 document.getElementById('onlineCount').textContent = d.online + ' online';
                 renderOnlineStrip(d.users || []);
@@ -377,8 +392,7 @@
                 box.innerHTML = '';
                 d.messages.forEach(m => { addBubble(m); lastMessageId = Math.max(lastMessageId, m.id); });
                 box.scrollTop = box.scrollHeight;
-                atBottom = true;
-                clearUnread();
+                atBottom = true; clearUnread();
             });
             socket.on('message', m => {
                 addBubble(m);
@@ -457,11 +471,11 @@
             }
         });
 
-        // ---- settings ----
         function openSettings() {
             document.getElementById('setNickInput').value = me ? me.nickname : '';
             document.getElementById('setNickMsg').textContent = '';
             document.getElementById('setPassMsg').textContent = '';
+            document.getElementById('backupMsg').textContent = '';
             document.getElementById('settingsModal').classList.remove('hidden');
         }
         function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
@@ -480,7 +494,6 @@
                 if (!r.ok) { msg.className = 'msg err'; msg.textContent = d.error || 'failed'; return; }
                 msg.className = 'msg ok'; msg.textContent = 'Nickname updated.';
                 if (me) me.nickname = d.nickname;
-                document.getElementById('myNick') && (document.getElementById('myNick').textContent = d.nickname);
             } catch (e) { msg.className = 'msg err'; msg.textContent = 'network error'; }
         }
         async function changePassword() {
@@ -498,6 +511,43 @@
                 msg.className = 'msg ok'; msg.textContent = 'Password updated.';
                 document.getElementById('setCurPass').value = '';
                 document.getElementById('setNewPass').value = '';
+            } catch (e) { msg.className = 'msg err'; msg.textContent = 'network error'; }
+        }
+        function downloadBackup() {
+            const msg = document.getElementById('backupMsg');
+            const url = '/api/backup?device_id=' + encodeURIComponent(getDeviceId());
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = '';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            msg.className = 'msg ok';
+            msg.textContent = 'Download started.';
+        }
+        function openDeleteModal() {
+            document.getElementById('deleteConfirmInput').value = '';
+            document.getElementById('deleteMsg').textContent = '';
+            closeModal('settingsModal');
+            document.getElementById('deleteModal').classList.remove('hidden');
+        }
+        async function confirmDelete() {
+            const confirm = document.getElementById('deleteConfirmInput').value.trim();
+            const msg = document.getElementById('deleteMsg');
+            if (confirm !== 'DELETE') {
+                msg.className = 'msg err'; msg.textContent = 'Type DELETE exactly.'; return;
+            }
+            try {
+                const r = await fetch('/api/delete-account', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ device_id: getDeviceId(), confirm })
+                });
+                const d = await r.json();
+                if (!r.ok) { msg.className = 'msg err'; msg.textContent = d.error || 'failed'; return; }
+                if (socket) socket.disconnect();
+                localStorage.removeItem(DEVICE_KEY);
+                closeModal('deleteModal');
+                show('authScreen');
             } catch (e) { msg.className = 'msg err'; msg.textContent = 'network error'; }
         }
 
@@ -546,38 +596,17 @@
                     const row = document.createElement('div');
                     row.className = 'row';
                     const who = document.createElement('div');
-                    who.className = 'who';
-                    who.textContent = u.nickname;
+                    who.className = 'who'; who.textContent = u.nickname;
                     const badges = document.createElement('div');
-                    if (u.is_admin) {
-                        const b = document.createElement('span'); b.className = 'badge admin'; b.textContent = 'admin'; badges.appendChild(b);
-                    }
-                    if (u.is_banned) {
-                        const b = document.createElement('span'); b.className = 'badge banned'; b.textContent = 'banned'; badges.appendChild(b);
-                    }
+                    if (u.is_admin) { const b = document.createElement('span'); b.className = 'badge admin'; b.textContent = 'admin'; badges.appendChild(b); }
+                    if (u.is_banned) { const b = document.createElement('span'); b.className = 'badge banned'; b.textContent = 'banned'; badges.appendChild(b); }
                     row.appendChild(who); row.appendChild(badges);
                     if (u.nickname !== 'dj_admin') {
-                        if (!u.is_admin) {
-                            const p = document.createElement('button'); p.textContent = 'promote';
-                            p.onclick = () => adminAction('promote', u.nickname, loadAdminUsers);
-                            row.appendChild(p);
-                        } else {
-                            const d = document.createElement('button'); d.textContent = 'demote';
-                            d.onclick = () => adminAction('demote', u.nickname, loadAdminUsers);
-                            row.appendChild(d);
-                        }
-                        if (!u.is_banned) {
-                            const b = document.createElement('button'); b.textContent = 'ban'; b.className = 'danger';
-                            b.onclick = () => adminAction('ban', u.nickname, loadAdminUsers);
-                            row.appendChild(b);
-                        } else {
-                            const ub = document.createElement('button'); ub.textContent = 'unban';
-                            ub.onclick = () => adminAction('unban', u.nickname, loadAdminUsers);
-                            row.appendChild(ub);
-                        }
-                        const k = document.createElement('button'); k.textContent = 'kick'; k.className = 'danger';
-                        k.onclick = () => adminAction('kick', u.nickname, loadAdminUsers);
-                        row.appendChild(k);
+                        if (!u.is_admin) { const p = document.createElement('button'); p.textContent = 'promote'; p.onclick = () => adminAction('promote', u.nickname, loadAdminUsers); row.appendChild(p); }
+                        else { const d = document.createElement('button'); d.textContent = 'demote'; d.onclick = () => adminAction('demote', u.nickname, loadAdminUsers); row.appendChild(d); }
+                        if (!u.is_banned) { const b = document.createElement('button'); b.textContent = 'ban'; b.className = 'danger'; b.onclick = () => adminAction('ban', u.nickname, loadAdminUsers); row.appendChild(b); }
+                        else { const ub = document.createElement('button'); ub.textContent = 'unban'; ub.onclick = () => adminAction('unban', u.nickname, loadAdminUsers); row.appendChild(ub); }
+                        const k = document.createElement('button'); k.textContent = 'kick'; k.className = 'danger'; k.onclick = () => adminAction('kick', u.nickname, loadAdminUsers); row.appendChild(k);
                     }
                     box.appendChild(row);
                 });
@@ -597,10 +626,7 @@
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ device_id: getDeviceId(), message_id: id })
             });
-            if (!r.ok) {
-                const d = await r.json();
-                alert(d.error || 'failed');
-            }
+            if (!r.ok) { const d = await r.json(); alert(d.error || 'failed'); }
         }
 
         async function signOut() {
