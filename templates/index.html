@@ -48,7 +48,6 @@
         .msg.ok { color: #00a884; }
         .hidden { display: none !important; }
 
-        /* ---------- WhatsApp layout ---------- */
         .app {
             display: flex; height: 100%; max-width: 1200px;
             width: 100%; margin: 0 auto; background: #0b141a;
@@ -138,7 +137,6 @@
         .day-sep span {
             background: #1a2a32; padding: 3px 10px; border-radius: 10px;
         }
-
         .bubble {
             max-width: 65%; padding: 7px 10px 6px; border-radius: 8px;
             font-size: 14px; line-height: 1.35; word-wrap: break-word;
@@ -289,7 +287,6 @@
         }
         .lightbox img, .lightbox video { max-width: 100%; max-height: 100%; border-radius: 8px; }
 
-        /* mobile */
         @media (max-width: 820px) {
             .sidebar {
                 position: fixed; top: 0; left: 0; bottom: 0; z-index: 40;
@@ -607,13 +604,18 @@
                 if (el) renderReactions(el, d.reactions || []);
             });
             socket.on('read_state', d => {
-                // someone read messages up to d.message_id — flip ticks on my bubbles
-                if (!me || d.user_id === me.user_id) return;
-                document.querySelectorAll('.bubble.mine').forEach(el => {
-                    const id = parseInt(el.dataset.id, 10);
-                    if (id && id <= d.message_id) {
-                        const tick = el.querySelector('.tick');
-                        if (tick) { tick.classList.add('read'); tick.textContent = '✓✓'; }
+                if (!me) return;
+                const map = d.read_by || {};
+                Object.keys(map).forEach(midStr => {
+                    const el = document.querySelector(`.bubble[data-id="${midStr}"]`);
+                    if (!el) return;
+                    if (!el.classList.contains('mine')) return;
+                    const readers = map[midStr] || [];
+                    const readByOthers = readers.some(uid => uid !== me.user_id);
+                    const tick = el.querySelector('.tick');
+                    if (tick) {
+                        tick.textContent = readByOthers ? '✓✓' : '✓';
+                        tick.classList.toggle('read', readByOthers);
                     }
                 });
             });
