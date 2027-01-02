@@ -68,6 +68,8 @@ def init_schema():
                     media_key TEXT,
                     media_type TEXT,
                     media_name TEXT,
+                    lat DOUBLE PRECISION,
+                    lon DOUBLE PRECISION,
                     deleted_at TIMESTAMPTZ,
                     deleted_by INTEGER REFERENCES users(id),
                     deleted_author BOOLEAN DEFAULT FALSE,
@@ -79,6 +81,8 @@ def init_schema():
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_key TEXT;
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_type TEXT;
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_name TEXT;
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS lon DOUBLE PRECISION;
                 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages (room, id DESC);
                 CREATE TABLE IF NOT EXISTS group_settings (
                     id INTEGER PRIMARY KEY DEFAULT 1,
