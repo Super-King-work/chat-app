@@ -112,7 +112,22 @@ def init_schema():
                     UNIQUE (message_id, user_id, emoji)
                 );
                 CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions (message_id);
+                CREATE TABLE IF NOT EXISTS poll_options (
+                    id SERIAL PRIMARY KEY,
+                    message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                    option_text TEXT NOT NULL,
+                    position INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS poll_votes (
+                    id BIGSERIAL PRIMARY KEY,
+                    option_id INTEGER NOT NULL REFERENCES poll_options(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at TIMESTAMPTZ DEFAULT now(),
+                    UNIQUE (option_id, user_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_poll_votes_option ON poll_votes (option_id);
             """)
+            # messages.user_id: SET NULL
             cur.execute("""
                 DO $$
                 DECLARE cname TEXT;
@@ -142,6 +157,34 @@ def init_schema():
                 END $$;
             """)
             cur.execute("ALTER TABLE messages ALTER COLUMN user_id DROP NOT NULL;")
+            # messages.deleted_by: SET NULL (fixes the wipe/delete-account 500)
+            cur.execute("""
+                DO $$
+                DECLARE cname TEXT;
+                BEGIN
+                    SELECT conname INTO cname FROM pg_constraint
+                    WHERE conrelid = 'messages'::regclass AND contype = 'f'
+                      AND pg_get_constraintdef(oid) LIKE '%deleted_by%';
+                    IF cname IS NOT NULL THEN
+                        EXECUTE 'ALTER TABLE messages DROP CONSTRAINT ' || quote_ident(cname);
+                    END IF;
+                END $$;
+            """)
+            cur.execute("""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conrelid = 'messages'::regclass AND contype = 'f'
+                          AND pg_get_constraintdef(oid) LIKE '%deleted_by%'
+                          AND pg_get_constraintdef(oid) LIKE '%ON DELETE SET NULL%'
+                    ) THEN
+                        ALTER TABLE messages
+                        ADD CONSTRAINT messages_deleted_by_fkey
+                        FOREIGN KEY (deleted_by) REFERENCES users(id) ON DELETE SET NULL;
+                    END IF;
+                END $$;
+            """)
         conn.commit()
     except Exception:
         conn.rollback()
