@@ -40,7 +40,10 @@ user_sids = {}
 @app.before_request
 def ensure_schema():
     if not getattr(app, '_schema_ready', False):
-        db.init_schema()
+        try:
+            db.init_schema()
+        except Exception as e:
+            print(f"[!] schema init failed: {e}")
         app._schema_ready = True
 
 def user_from_device(device_id):
@@ -437,7 +440,7 @@ def api_media():
         'media_name': f.filename or 'file',
         'lat': None, 'lon': None,
         'user_id': u['user_id'], 'nickname': u['nickname'],
-        'reactions': [],
+        'reactions': [], 'read_by': [],
         'ts': created_at.isoformat() if created_at else None,
     }
     socketio.emit('message', payload, to=ROOM)
@@ -477,7 +480,7 @@ def api_location():
         'media_type': 'location', 'media_url': None, 'media_name': None,
         'lat': lat, 'lon': lon,
         'user_id': u['user_id'], 'nickname': u['nickname'],
-        'reactions': [],
+        'reactions': [], 'read_by': [],
         'ts': created_at.isoformat() if created_at else None,
     }
     socketio.emit('message', payload, to=ROOM)
@@ -713,7 +716,6 @@ def admin_list():
 # PRESENCE
 # ============================================================
 def all_users_presence():
-    """Every non-banned user with online flag + last_seen."""
     rows = db.query(
         "SELECT id, nickname, last_seen FROM users WHERE is_banned = FALSE ORDER BY nickname_lower"
     )
@@ -751,7 +753,19 @@ def reactions_for(message_ids):
         out.setdefault(r['message_id'], []).append({"emoji": r['emoji'], "count": r['c']})
     return out
 
-def serialize_message(r, reactions_map=None):
+def read_state_for(message_ids):
+    if not message_ids:
+        return {}
+    rows = db.query(
+        "SELECT id, last_read_message_id FROM users WHERE last_read_message_id >= %s",
+        (min(message_ids),)
+    )
+    out = {}
+    for mid in message_ids:
+        out[mid] = [r['id'] for r in rows if (r['last_read_message_id'] or 0) >= mid]
+    return out
+
+def serialize_message(r, reactions_map=None, read_map=None):
     url = None
     if r.get('media_key'):
         url = b2.signed_url(r['media_key'], expires=3600)
@@ -766,6 +780,7 @@ def serialize_message(r, reactions_map=None):
         'user_id': r.get('user_id'),
         'nickname': r['nickname'],
         'reactions': (reactions_map or {}).get(r['id'], []),
+        'read_by': (read_map or {}).get(r['id'], []),
         'ts': r['created_at'].isoformat() if r.get('created_at') else None,
     }
 
@@ -810,8 +825,10 @@ def on_connect(auth=None):
         (ROOM,)
     )
     history = list(reversed(rows))
-    rmap = reactions_for([r['id'] for r in history])
-    emit('history', {'messages': [serialize_message(r, rmap) for r in history]})
+    mids = [r['id'] for r in history]
+    rmap = reactions_for(mids)
+    readmap = read_state_for(mids)
+    emit('history', {'messages': [serialize_message(r, rmap, readmap) for r in history]})
 
 @socketio.on('disconnect')
 def on_disconnect(reason=None):
@@ -860,7 +877,7 @@ def on_message(payload):
         'id': msg_id, 'text': text,
         'media_type': None, 'media_url': None, 'media_name': None,
         'lat': None, 'lon': None,
-        'reactions': [],
+        'reactions': [], 'read_by': [],
         'user_id': info['user_id'], 'nickname': info['nickname'],
         'ts': created_at.isoformat() if created_at else None,
     }, to=ROOM)
@@ -881,7 +898,6 @@ def on_read(payload):
         "UPDATE users SET last_read_message_id = GREATEST(last_read_message_id, %s) WHERE id = %s",
         (msg_id, info['user_id']), fetch=False
     )
-    # notify room so others can flip ✓ to ✓✓
     socketio.emit('read_state', {
         'user_id': info['user_id'],
         'message_id': msg_id,
