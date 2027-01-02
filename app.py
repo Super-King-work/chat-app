@@ -27,6 +27,7 @@ MAX_LOGO = 2 * 1024 * 1024
 MAX_IMAGE = 5 * 1024 * 1024
 MAX_VIDEO = 20 * 1024 * 1024
 MAX_AUDIO = 10 * 1024 * 1024
+MAX_DOC = 15 * 1024 * 1024
 ROOM = 'lobby'
 OWNER = 'dj_admin'
 RETENTION_DAYS = int(os.environ.get('RETENTION_DAYS', '90'))
@@ -320,7 +321,7 @@ def api_signout():
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
-# /api/backup — full room for everyone
+# /api/backup
 # ------------------------------------------------------------
 @app.route('/api/backup', methods=['GET'])
 def api_backup():
@@ -330,8 +331,8 @@ def api_backup():
         return jsonify({"error": "not authenticated"}), 401
 
     rows = db.query(
-        "SELECT m.id, m.text, m.media_key, m.media_type, m.media_name, m.created_at, m.deleted_author, "
-        "COALESCE(u.nickname, 'deleted user') AS nickname "
+        "SELECT m.id, m.text, m.media_key, m.media_type, m.media_name, m.lat, m.lon, "
+        "m.created_at, m.deleted_author, COALESCE(u.nickname, 'deleted user') AS nickname "
         "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
         "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id",
         (ROOM,)
@@ -352,6 +353,7 @@ def api_backup():
         "messages": [
             {"id": r['id'], "nickname": r['nickname'], "text": r['text'],
              "media_type": r['media_type'], "media_name": r['media_name'],
+             "lat": r['lat'], "lon": r['lon'],
              "reactions": reactions.get(r['id'], []),
              "ts": r['created_at'].isoformat() if r['created_at'] else None}
             for r in rows
@@ -363,7 +365,7 @@ def api_backup():
     return send_file(buf, mimetype='application/json', as_attachment=True, download_name=fname)
 
 # ============================================================
-# MEDIA MESSAGES
+# MEDIA MESSAGES (image, video, audio, document)
 # ============================================================
 @app.route('/api/media', methods=['POST'])
 def api_media():
@@ -394,15 +396,16 @@ def api_media():
         cap = MAX_AUDIO
         media_type = 'audio'
     else:
-        return jsonify({"error": "image, video or audio only"}), 400
+        cap = MAX_DOC
+        media_type = 'document'
 
     data = f.read()
     if len(data) > cap:
         return jsonify({"error": f"file too large (max {cap // (1024*1024)} MB)"}), 400
 
-    ext = ctype.split('/')[-1].replace('jpeg', 'jpg')
+    ext = (ctype.split('/')[-1] if '/' in ctype else 'bin').replace('jpeg', 'jpg')
     key = f"media/{uuid.uuid4().hex}.{ext}"
-    b2.upload_bytes(key, data, ctype)
+    b2.upload_bytes(key, data, ctype or 'application/octet-stream')
 
     conn = db.get_conn()
     try:
@@ -428,6 +431,50 @@ def api_media():
         'media_type': media_type,
         'media_url': url,
         'media_name': f.filename or 'file',
+        'user_id': u['user_id'],
+        'nickname': u['nickname'],
+        'reactions': [],
+        'ts': created_at.isoformat() if created_at else None,
+    }
+    socketio.emit('message', payload, to=ROOM)
+    return jsonify({"ok": True, "message": payload}), 201
+
+@app.route('/api/location', methods=['POST'])
+def api_location():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    u = user_from_device(device_id)
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    try:
+        lat = float(body.get('lat'))
+        lon = float(body.get('lon'))
+    except (TypeError, ValueError):
+        return jsonify({"error": "lat/lon required"}), 400
+
+    conn = db.get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO messages (room, user_id, text, media_type, lat, lon) "
+                "VALUES (%s, %s, %s, 'location', %s, %s) RETURNING id, created_at",
+                (ROOM, u['user_id'], (body.get('label') or ''), lat, lon)
+            )
+            msg_id, created_at = cur.fetchone()
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": f"insert failed: {e}"}), 500
+    finally:
+        db.put_conn(conn)
+
+    payload = {
+        'id': msg_id,
+        'text': body.get('label') or '',
+        'media_type': 'location',
+        'media_url': None,
+        'media_name': None,
+        'lat': lat, 'lon': lon,
         'user_id': u['user_id'],
         'nickname': u['nickname'],
         'reactions': [],
@@ -714,6 +761,8 @@ def serialize_message(r, reactions_map=None):
         'media_type': r.get('media_type'),
         'media_url': url,
         'media_name': r.get('media_name'),
+        'lat': r.get('lat'),
+        'lon': r.get('lon'),
         'user_id': r.get('user_id'),
         'nickname': r['nickname'],
         'reactions': (reactions_map or {}).get(r['id'], []),
@@ -748,8 +797,9 @@ def on_connect(auth=None):
         })
 
     rows = db.query(
-        "SELECT m.id, m.text, m.media_key, m.media_type, m.media_name, m.created_at, "
-        "m.user_id, m.deleted_author, COALESCE(u.nickname, 'deleted user') AS nickname "
+        "SELECT m.id, m.text, m.media_key, m.media_type, m.media_name, m.lat, m.lon, "
+        "m.created_at, m.user_id, m.deleted_author, "
+        "COALESCE(u.nickname, 'deleted user') AS nickname "
         "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
         "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT 50",
         (ROOM,)
@@ -803,6 +853,7 @@ def on_message(payload):
     emit('message', {
         'id': msg_id, 'text': text,
         'media_type': None, 'media_url': None, 'media_name': None,
+        'lat': None, 'lon': None,
         'reactions': [],
         'user_id': info['user_id'], 'nickname': info['nickname'],
         'ts': created_at.isoformat() if created_at else None,
