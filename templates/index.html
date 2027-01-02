@@ -114,27 +114,24 @@
         .bubble video.media {
             max-width: 100%; border-radius: 8px; display: block; margin-top: 4px; background: #000;
         }
-        .reactions-row {
-            display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px;
+        .bubble audio.media {
+            width: 240px; max-width: 100%; margin-top: 4px; display: block;
         }
+        .reactions-row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
         .reaction-badge {
             display: inline-flex; align-items: center; gap: 3px;
             padding: 1px 6px; border-radius: 10px;
-            background: rgba(0,0,0,0.35); font-size: 11px;
-            cursor: pointer;
+            background: rgba(0,0,0,0.35); font-size: 11px; cursor: pointer;
         }
-        .reaction-badge.on { background: rgba(0, 168, 132, 0.35); }
-
         .react-picker {
-            position: absolute; z-index: 30;
+            position: fixed; z-index: 30;
             background: #1a2a32; border: 1px solid #2a3942;
             border-radius: 24px; padding: 4px 6px;
             display: flex; gap: 2px; box-shadow: 0 4px 20px rgba(0,0,0,0.5);
         }
         .react-picker button {
             background: none; border: none; font-size: 22px;
-            padding: 4px 6px; cursor: pointer; border-radius: 50%;
-            width: auto;
+            padding: 4px 6px; cursor: pointer; border-radius: 50%; width: auto;
         }
         .react-picker button:hover { background: rgba(255,255,255,0.1); }
 
@@ -155,13 +152,16 @@
             flex: 1; margin: 0; padding: 12px 14px; border-radius: 20px;
         }
         .composer button { width: auto; padding: 12px 18px; border-radius: 20px; }
-        .attach-btn {
+        .attach-btn, .mic-btn {
             width: 42px; height: 42px; padding: 0; border-radius: 50%;
             background: #2a3942; border: none; color: #e9edef;
             font-size: 20px; cursor: pointer; display: flex;
             align-items: center; justify-content: center; flex-shrink: 0;
+            user-select: none; -webkit-user-select: none;
         }
-        .attach-btn:hover { background: #3a4952; }
+        .attach-btn:hover, .mic-btn:hover { background: #3a4952; }
+        .mic-btn.recording { background: #ff4444; animation: pulse 1s infinite; }
+        @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.5; } }
 
         .view-toggle { display: flex; gap: 6px; }
         .view-toggle .icon-btn.active { color: #e9edef; border-color: #00a884; }
@@ -255,6 +255,7 @@
         <div class="composer">
             <input type="file" id="fileInput" class="hidden" accept="image/*,video/*" onchange="sendMedia()">
             <button class="attach-btn" onclick="document.getElementById('fileInput').click()" title="Attach">+</button>
+            <button class="mic-btn" id="micBtn" title="Hold to record">🎤</button>
             <input id="msgInput" maxlength="2000" placeholder="Type a message" autocomplete="off">
             <button class="primary" id="sendBtn" onclick="sendMessage()">Send</button>
         </div>
@@ -264,22 +265,18 @@
         <div class="modal">
             <button class="close" onclick="closeModal('settingsModal')">×</button>
             <h2>Settings</h2>
-
             <h3>Change nickname</h3>
             <input id="setNickInput" maxlength="20" placeholder="new nickname">
             <button class="primary" onclick="changeNickname()">Update nickname</button>
             <div id="setNickMsg" class="msg"></div>
-
             <h3>Change password</h3>
             <input id="setCurPass" type="password" placeholder="current password">
             <input id="setNewPass" type="password" placeholder="new password">
             <button class="primary" onclick="changePassword()">Update password</button>
             <div id="setPassMsg" class="msg"></div>
-
             <h3>Backup</h3>
             <button class="primary" onclick="downloadBackup()">Download room backup</button>
             <div id="backupMsg" class="msg"></div>
-
             <h3>Delete account</h3>
             <p style="font-size:12px;color:#8696a0;margin-bottom:10px;line-height:1.5;">
                 This removes your account and all devices. Your nickname becomes available to others.
@@ -330,6 +327,9 @@
         let atBottom = true;
         let currentView = 'chat';
         let picker = null;
+        let mediaRecorder = null;
+        let recordedChunks = [];
+        let recordStart = 0;
 
         function getDeviceId() {
             let id = localStorage.getItem(DEVICE_KEY);
@@ -526,6 +526,10 @@
                     const v = document.createElement('video');
                     v.className = 'media'; v.src = m.media_url; v.controls = true; v.preload = 'metadata';
                     div.appendChild(v);
+                } else if (m.media_type === 'audio') {
+                    const a = document.createElement('audio');
+                    a.className = 'media'; a.src = m.media_url; a.controls = true; a.preload = 'metadata';
+                    div.appendChild(a);
                 }
             }
             if (m.text) {
@@ -547,14 +551,9 @@
             renderReactions(div, m.reactions || []);
 
             let pressTimer = null;
-            let longPressed = false;
             const startPress = (e) => {
                 if (e.target.closest('.del')) return;
-                longPressed = false;
-                pressTimer = setTimeout(() => {
-                    longPressed = true;
-                    openPicker(div, m.id);
-                }, 500);
+                pressTimer = setTimeout(() => openPicker(div, m.id), 500);
             };
             const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
             div.addEventListener('touchstart', startPress, {passive: true});
@@ -590,11 +589,7 @@
             EMOJIS.forEach(em => {
                 const btn = document.createElement('button');
                 btn.textContent = em;
-                btn.onclick = (e) => {
-                    e.stopPropagation();
-                    reactTo(msgId, em);
-                    closePicker();
-                };
+                btn.onclick = (e) => { e.stopPropagation(); reactTo(msgId, em); closePicker(); };
                 picker.appendChild(btn);
             });
             document.body.appendChild(picker);
@@ -607,7 +602,6 @@
             if (left + pw > window.innerWidth - 8) left = window.innerWidth - pw - 8;
             picker.style.top = top + 'px';
             picker.style.left = left + 'px';
-            picker.style.position = 'fixed';
         }
         document.addEventListener('click', (e) => {
             if (picker && !picker.contains(e.target)) closePicker();
@@ -619,10 +613,7 @@
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ device_id: getDeviceId(), message_id: msgId, emoji })
                 });
-                if (!r.ok) {
-                    const d = await r.json();
-                    console.log('[react] failed', d.error);
-                }
+                if (!r.ok) { const d = await r.json(); console.log('[react] failed', d.error); }
             } catch (e) { console.log('[react] error', e); }
         }
         function sendMessage() {
@@ -637,11 +628,7 @@
             const f = fi.files[0];
             if (!f) { console.log('[media] no file selected'); return; }
             console.log('[media] sending', f.name, f.size, f.type);
-            if (f.size > 20 * 1024 * 1024) {
-                alert('File too large (max 20 MB).');
-                fi.value = '';
-                return;
-            }
+            if (f.size > 20 * 1024 * 1024) { alert('File too large (max 20 MB).'); fi.value = ''; return; }
             const caption = document.getElementById('msgInput').value.trim();
             const fd = new FormData();
             fd.append('device_id', getDeviceId());
@@ -653,11 +640,55 @@
                 if (!r.ok) { alert('Upload failed: ' + (d.error || r.status)); fi.value = ''; return; }
                 fi.value = '';
                 document.getElementById('msgInput').value = '';
-            } catch (e) {
-                alert('Upload failed: ' + e.message);
-                fi.value = '';
+            } catch (e) { alert('Upload failed: ' + e.message); fi.value = ''; }
+        }
+
+        // ---- audio recording ----
+        async function startRecording(e) {
+            e.preventDefault();
+            if (mediaRecorder && mediaRecorder.state === 'recording') return;
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                recordedChunks = [];
+                const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+                    ? 'audio/webm;codecs=opus' : 'audio/webm';
+                mediaRecorder = new MediaRecorder(stream, { mimeType: mime });
+                mediaRecorder.ondataavailable = ev => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
+                mediaRecorder.onstop = async () => {
+                    stream.getTracks().forEach(t => t.stop());
+                    const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+                    if (blob.size < 1000) return;
+                    if (blob.size > 10 * 1024 * 1024) { alert('Recording too long (max 10 MB).'); return; }
+                    const fd = new FormData();
+                    fd.append('device_id', getDeviceId());
+                    fd.append('file', new File([blob], 'voice.webm', { type: blob.type }));
+                    try {
+                        const r = await fetch('/api/media', { method: 'POST', body: fd });
+                        const d = await r.json().catch(() => ({}));
+                        if (!r.ok) { alert('Upload failed: ' + (d.error || r.status)); }
+                    } catch (err) { alert('Upload failed: ' + err.message); }
+                };
+                mediaRecorder.start();
+                recordStart = Date.now();
+                document.getElementById('micBtn').classList.add('recording');
+            } catch (err) {
+                alert('Microphone access denied or unavailable.');
             }
         }
+        function stopRecording(e) {
+            if (!mediaRecorder || mediaRecorder.state !== 'recording') return;
+            const dur = Date.now() - recordStart;
+            document.getElementById('micBtn').classList.remove('recording');
+            if (dur < 400) { mediaRecorder.stop(); return; }
+            mediaRecorder.stop();
+        }
+        const micBtn = document.getElementById('micBtn');
+        micBtn.addEventListener('mousedown', startRecording);
+        micBtn.addEventListener('mouseup', stopRecording);
+        micBtn.addEventListener('mouseleave', stopRecording);
+        micBtn.addEventListener('touchstart', startRecording, {passive: false});
+        micBtn.addEventListener('touchend', stopRecording);
+
         function jumpToBottom() {
             const box = document.getElementById('messages');
             box.scrollTop = box.scrollHeight;
@@ -687,9 +718,7 @@
         async function changeNickname() {
             const nick = document.getElementById('setNickInput').value.trim();
             const msg = document.getElementById('setNickMsg');
-            if (!/^[A-Za-z0-9_]{3,20}$/.test(nick)) {
-                msg.className = 'msg err'; msg.textContent = '3-20 chars, letters, numbers, underscore.'; return;
-            }
+            if (!/^[A-Za-z0-9_]{3,20}$/.test(nick)) { msg.className = 'msg err'; msg.textContent = '3-20 chars, letters, numbers, underscore.'; return; }
             try {
                 const r = await fetch('/api/change-username', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -723,11 +752,8 @@
             const a = document.createElement('a');
             a.href = '/api/backup?device_id=' + encodeURIComponent(getDeviceId());
             a.download = '';
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            msg.className = 'msg ok';
-            msg.textContent = 'Download started.';
+            document.body.appendChild(a); a.click(); a.remove();
+            msg.className = 'msg ok'; msg.textContent = 'Download started.';
         }
         function openDeleteModal() {
             document.getElementById('deleteConfirmInput').value = '';
