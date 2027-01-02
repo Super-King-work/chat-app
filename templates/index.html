@@ -655,6 +655,14 @@
                 const el = document.querySelector(`.bubble[data-id="${d.message_id}"]`);
                 if (el) renderReactions(el, d.reactions || []);
             });
+            socket.on('system', d => {
+                const box = document.getElementById('messages');
+                const sep = document.createElement('div');
+                sep.className = 'day-sep';
+                sep.innerHTML = '<span>' + escapeHtml(d.text) + '</span>';
+                box.appendChild(sep);
+                box.scrollTop = box.scrollHeight;
+            });
             socket.on('read_state', d => {
                 if (!me) return;
                 const map = d.read_by || {};
