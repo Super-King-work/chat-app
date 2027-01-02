@@ -679,7 +679,7 @@
             if (!mediaRecorder || mediaRecorder.state !== 'recording') return;
             const dur = Date.now() - recordStart;
             document.getElementById('micBtn').classList.remove('recording');
-            if (dur < 400) { mediaRecorder.stop(); return; }
+            if (dur < 1000) { mediaRecorder.stop(); return; }
             mediaRecorder.stop();
         }
         const micBtn = document.getElementById('micBtn');
