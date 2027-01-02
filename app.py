@@ -898,9 +898,16 @@ def on_read(payload):
         "UPDATE users SET last_read_message_id = GREATEST(last_read_message_id, %s) WHERE id = %s",
         (msg_id, info['user_id']), fetch=False
     )
+    rows = db.query(
+        "SELECT id FROM messages WHERE room = %s AND id <= %s AND deleted_at IS NULL ORDER BY id DESC LIMIT 50",
+        (ROOM, msg_id)
+    )
+    mids = [r['id'] for r in rows]
+    readmap = read_state_for(mids)
     socketio.emit('read_state', {
         'user_id': info['user_id'],
         'message_id': msg_id,
+        'read_by': {str(k): v for k, v in readmap.items()},
     }, to=ROOM)
 
 if __name__ == '__main__':
