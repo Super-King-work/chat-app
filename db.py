@@ -78,11 +78,13 @@ def init_schema():
                     media_name TEXT,
                     lat DOUBLE PRECISION,
                     lon DOUBLE PRECISION,
+                    edited_at TIMESTAMPTZ,
                     deleted_at TIMESTAMPTZ,
                     deleted_by INTEGER REFERENCES users(id),
                     deleted_author BOOLEAN DEFAULT FALSE,
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
+                ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id);
                 ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_author BOOLEAN DEFAULT FALSE;
