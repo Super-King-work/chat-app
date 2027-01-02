@@ -26,6 +26,7 @@ MAX_MSG = 2000
 MAX_LOGO = 2 * 1024 * 1024
 MAX_IMAGE = 5 * 1024 * 1024
 MAX_VIDEO = 20 * 1024 * 1024
+MAX_AUDIO = 10 * 1024 * 1024
 ROOM = 'lobby'
 OWNER = 'dj_admin'
 RETENTION_DAYS = int(os.environ.get('RETENTION_DAYS', '90'))
@@ -387,8 +388,13 @@ def api_media():
             return jsonify({"error": "unsupported video type"}), 400
         cap = MAX_VIDEO
         media_type = 'video'
+    elif ctype.startswith('audio/'):
+        if ctype not in ('audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/wav'):
+            return jsonify({"error": "unsupported audio type"}), 400
+        cap = MAX_AUDIO
+        media_type = 'audio'
     else:
-        return jsonify({"error": "image or video only"}), 400
+        return jsonify({"error": "image, video or audio only"}), 400
 
     data = f.read()
     if len(data) > cap:
