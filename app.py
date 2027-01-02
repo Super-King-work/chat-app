@@ -38,6 +38,8 @@ ALLOWED_EMOJI = {'👍', '❤️', '😂', '😮', '😢', '🔥'}
 
 connected = {}
 user_sids = {}
+_typing = {}
+TYPING_TTL = 3.0
 
 _rate = {}
 RATE_LIMIT = 20
@@ -330,6 +332,7 @@ def api_delete_account():
         return jsonify({"error": "confirmation required"}), 400
 
     uid = u['user_id']
+    db.query("UPDATE messages SET deleted_by = NULL WHERE deleted_by = %s", (uid,), fetch=False)
     db.query("UPDATE messages SET deleted_author = TRUE, user_id = NULL WHERE user_id = %s",
              (uid,), fetch=False)
     db.query("DELETE FROM users WHERE id = %s", (uid,), fetch=False)
@@ -379,7 +382,7 @@ def api_message_edit():
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
-# /api/message/delete — own message
+# /api/message/delete
 # ------------------------------------------------------------
 @app.route('/api/message/delete', methods=['POST'])
 def api_message_delete():
@@ -411,6 +414,147 @@ def api_message_delete():
     socketio.emit('message_deleted', {'id': msg_id}, to=ROOM)
     announce_deletion(u['nickname'])
     return jsonify({"ok": True}), 200
+
+# ------------------------------------------------------------
+# POLLS
+# ------------------------------------------------------------
+@app.route('/api/poll', methods=['POST'])
+def api_poll():
+    body = request.get_json(silent=True) or {}
+    u = user_from_device((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    question = (body.get('question') or '').strip()
+    options = body.get('options') or []
+    if not question or len(question) > 200:
+        return jsonify({"error": "question must be 1-200 chars"}), 400
+    if not isinstance(options, list) or len(options) < 2 or len(options) > 10:
+        return jsonify({"error": "2-10 options required"}), 400
+    clean = []
+    for o in options:
+        t = (str(o) or '').strip()
+        if not t or len(t) > 100:
+            return jsonify({"error": "each option must be 1-100 chars"}), 400
+        clean.append(t)
+
+    conn = db.get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO messages (room, user_id, text, media_type) "
+                "VALUES (%s, %s, %s, 'poll') RETURNING id, created_at",
+                (ROOM, u['user_id'], question)
+            )
+            msg_id, created_at = cur.fetchone()
+            for i, t in enumerate(clean):
+                cur.execute(
+                    "INSERT INTO poll_options (message_id, option_text, position) "
+                    "VALUES (%s, %s, %s)",
+                    (msg_id, t, i)
+                )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": f"insert failed: {e}"}), 500
+    finally:
+        db.put_conn(conn)
+
+    payload = poll_payload(msg_id, u['user_id'], u['nickname'], created_at)
+    socketio.emit('message', payload, to=ROOM)
+    return jsonify({"ok": True, "message": payload}), 201
+
+@app.route('/api/poll/vote', methods=['POST'])
+def api_poll_vote():
+    body = request.get_json(silent=True) or {}
+    u = user_from_device((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    try:
+        msg_id = int(body.get('message_id') or 0)
+        option_id = int(body.get('option_id') or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad ids"}), 400
+
+    opt = db.query("SELECT id FROM poll_options WHERE id = %s AND message_id = %s",
+                   (option_id, msg_id))
+    if not opt:
+        return jsonify({"error": "option not found"}), 404
+
+    existing = db.query(
+        "SELECT id FROM poll_votes WHERE option_id = %s AND user_id = %s",
+        (option_id, u['user_id'])
+    )
+    if existing:
+        db.query("DELETE FROM poll_votes WHERE id = %s", (existing[0]['id'],), fetch=False)
+    else:
+        db.query(
+            "INSERT INTO poll_votes (option_id, user_id) VALUES (%s, %s) "
+            "ON CONFLICT (option_id, user_id) DO NOTHING",
+            (option_id, u['user_id']), fetch=False
+        )
+
+    payload = poll_payload(msg_id, u['user_id'], u['nickname'], None)
+    socketio.emit('poll_update', {
+        'message_id': msg_id,
+        'options': payload['poll']['options'],
+        'total': payload['poll']['total'],
+        'voters': payload['poll']['voters'],
+    }, to=ROOM)
+    return jsonify({"ok": True, "poll": payload['poll']}), 200
+
+def poll_payload(msg_id, author_id, author_nick, created_at):
+    opts = db.query(
+        "SELECT o.id, o.option_text, o.position, "
+        "COALESCE(array_agg(v.user_id) FILTER (WHERE v.user_id IS NOT NULL), '{}') AS voter_ids, "
+        "COALESCE(array_agg(u.nickname) FILTER (WHERE u.id IS NOT NULL), '{}') AS voter_names "
+        "FROM poll_options o "
+        "LEFT JOIN poll_votes v ON v.option_id = o.id "
+        "LEFT JOIN users u ON u.id = v.user_id "
+        "WHERE o.message_id = %s "
+        "GROUP BY o.id, o.option_text, o.position "
+        "ORDER BY o.position",
+        (msg_id,)
+    )
+    total = 0
+    options = []
+    voters = {}
+    for r in opts:
+        vids = r['voter_ids'] or []
+        vnames = r['voter_names'] or []
+        count = len(vids)
+        total += count
+        options.append({
+            'id': r['id'],
+            'text': r['option_text'],
+            'votes': count,
+            'voter_ids': list(vids),
+            'voter_names': list(vnames),
+        })
+        for uid, nn in zip(vids, vnames):
+            voters.setdefault(str(uid), nn)
+    return {
+        'id': msg_id,
+        'text': '',
+        'media_type': 'poll',
+        'media_url': None,
+        'media_name': None,
+        'lat': None, 'lon': None,
+        'user_id': author_id,
+        'nickname': author_nick,
+        'poll': {
+            'question': question_for(msg_id),
+            'options': options,
+            'total': total,
+            'voters': voters,
+        },
+        'reactions': [], 'read_by': [],
+        'edited_at': None,
+        'ts': created_at.isoformat() if created_at else None,
+    }
+
+def question_for(msg_id):
+    rows = db.query("SELECT text FROM messages WHERE id = %s", (msg_id,))
+    return rows[0]['text'] if rows else ''
 
 # ------------------------------------------------------------
 # /api/unread
@@ -840,40 +984,22 @@ def admin_list():
          "is_admin": r['is_admin'], "is_banned": r['is_banned']} for r in rows
     ]}), 200
 
-# ------------------------------------------------------------
-# /api/admin/wipe-users — delete ALL users (including dj_admin)
-# ------------------------------------------------------------
-@app.route('/api/admin/wipe-users', methods=['POST'])
-def admin_wipe_users():
-    body = request.get_json(silent=True) or {}
-    device_id = (body.get('device_id') or '').strip()
-    confirm = (body.get('confirm') or '').strip().upper()
-
-    # allow the call if the caller is an admin OR if no users exist (bootstrap reset)
-    user_count = db.query("SELECT COUNT(*) AS c FROM users")[0]['c']
-    if user_count > 0:
-        u = require_admin(device_id)
-        if not u:
-            return jsonify({"error": "admin only"}), 403
-    if confirm != 'WIPE':
-        return jsonify({"error": "confirm WIPE required"}), 400
-
-    # anonymize all messages, then delete every user
-    db.query("UPDATE messages SET deleted_author = TRUE, user_id = NULL", fetch=False)
-    db.query("DELETE FROM users", fetch=False)
-
-    # kick every connected socket
-    for sid, info in list(connected.items()):
-        socketio.emit('kicked', {'reason': 'server reset'}, to=sid)
-        connected.pop(sid, None)
-    user_sids.clear()
-
-    broadcast_presence()
-    return jsonify({"ok": True, "wiped": True}), 200
-
 # ============================================================
-# PRESENCE
+# PRESENCE / TYPING
 # ============================================================
+def typing_names():
+    now = time.time()
+    expired = [uid for uid, exp in _typing.items() if exp < now]
+    for uid in expired:
+        _typing.pop(uid, None)
+    names = []
+    for uid in _typing:
+        for sid, info in connected.items():
+            if info['user_id'] == uid:
+                names.append(info['nickname'])
+                break
+    return names
+
 def all_users_presence():
     rows = db.query(
         "SELECT id, nickname, last_seen FROM users WHERE is_banned = FALSE ORDER BY nickname_lower"
@@ -924,11 +1050,41 @@ def read_state_for(message_ids):
         out[mid] = [r['id'] for r in rows if (r['last_read_message_id'] or 0) >= mid]
     return out
 
-def serialize_message(r, reactions_map=None, read_map=None):
+def poll_for(message_ids):
+    if not message_ids:
+        return {}
+    opts = db.query(
+        "SELECT o.message_id, o.id, o.option_text, o.position, "
+        "COALESCE(array_agg(v.user_id) FILTER (WHERE v.user_id IS NOT NULL), '{}') AS voter_ids, "
+        "COALESCE(array_agg(u.nickname) FILTER (WHERE u.id IS NOT NULL), '{}') AS voter_names "
+        "FROM poll_options o "
+        "LEFT JOIN poll_votes v ON v.option_id = o.id "
+        "LEFT JOIN users u ON u.id = v.user_id "
+        "WHERE o.message_id = ANY(%s) "
+        "GROUP BY o.message_id, o.id, o.option_text, o.position "
+        "ORDER BY o.message_id, o.position",
+        (list(message_ids),)
+    )
+    out = {}
+    for r in opts:
+        entry = out.setdefault(r['message_id'], {'options': [], 'voters': {}})
+        vids = list(r['voter_ids'] or [])
+        vnames = list(r['voter_names'] or [])
+        entry['options'].append({
+            'id': r['id'], 'text': r['option_text'],
+            'votes': len(vids), 'voter_ids': vids, 'voter_names': vnames,
+        })
+        for uid, nn in zip(vids, vnames):
+            entry['voters'][str(uid)] = nn
+    for mid in out:
+        out[mid]['total'] = sum(o['votes'] for o in out[mid]['options'])
+    return out
+
+def serialize_message(r, reactions_map=None, read_map=None, poll_map=None):
     url = None
     if r.get('media_key'):
         url = b2.signed_url(r['media_key'], expires=3600)
-    return {
+    out = {
         'id': r['id'],
         'text': r['text'] or '',
         'media_type': r.get('media_type'),
@@ -943,6 +1099,14 @@ def serialize_message(r, reactions_map=None, read_map=None):
         'edited_at': r['edited_at'].isoformat() if r.get('edited_at') else None,
         'ts': r['created_at'].isoformat() if r.get('created_at') else None,
     }
+    if r.get('media_type') == 'poll' and poll_map and r['id'] in poll_map:
+        out['poll'] = {
+            'question': r['text'] or '',
+            'options': poll_map[r['id']]['options'],
+            'total': poll_map[r['id']]['total'],
+            'voters': poll_map[r['id']]['voters'],
+        }
+    return out
 
 # ============================================================
 # SOCKET.IO
@@ -988,7 +1152,8 @@ def on_connect(auth=None):
     mids = [r['id'] for r in history]
     rmap = reactions_for(mids)
     readmap = read_state_for(mids)
-    emit('history', {'messages': [serialize_message(r, rmap, readmap) for r in history]})
+    pmap = poll_for(mids)
+    emit('history', {'messages': [serialize_message(r, rmap, readmap, pmap) for r in history]})
 
 @socketio.on('disconnect')
 def on_disconnect(reason=None):
@@ -997,6 +1162,7 @@ def on_disconnect(reason=None):
     info = connected.pop(sid, None)
     if info:
         uid = info['user_id']
+        _typing.pop(uid, None)
         s = user_sids.get(uid)
         if s:
             s.discard(sid)
@@ -1046,6 +1212,18 @@ def on_message(payload):
         'user_id': info['user_id'], 'nickname': info['nickname'],
         'ts': created_at.isoformat() if created_at else None,
     }, to=ROOM)
+
+@socketio.on('typing')
+def on_typing(payload):
+    sid = request.sid
+    info = connected.get(sid)
+    if not info:
+        return
+    if payload.get('typing'):
+        _typing[info['user_id']] = time.time() + TYPING_TTL
+    else:
+        _typing.pop(info['user_id'], None)
+    socketio.emit('typing', {'names': typing_names()}, to=ROOM)
 
 @socketio.on('read')
 def on_read(payload):
