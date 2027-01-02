@@ -583,6 +583,7 @@
                 d.messages.forEach(m => { addBubble(m); lastMessageId = Math.max(lastMessageId, m.id); });
                 box.scrollTop = box.scrollHeight;
                 atBottom = true; clearUnread();
+                if (lastMessageId > 0) socket.emit('read', { message_id: lastMessageId });
             });
             socket.on('message', m => {
                 addBubble(m);
