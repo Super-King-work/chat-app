@@ -744,7 +744,9 @@
             if (mine) {
                 const tick = document.createElement('span');
                 tick.className = 'tick';
-                tick.textContent = '✓';
+                const readByOthers = (m.read_by || []).some(uid => uid !== me.user_id);
+                tick.textContent = readByOthers ? '✓✓' : '✓';
+                if (readByOthers) tick.classList.add('read');
                 ts.appendChild(tick);
             }
             div.appendChild(ts);
