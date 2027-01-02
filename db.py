@@ -19,7 +19,14 @@ def get_conn():
     return get_pool().getconn()
 
 def put_conn(conn):
-    get_pool().putconn(conn)
+    try:
+        get_pool().putconn(conn)
+    except psycopg2.pool.PoolError:
+        # connection already returned or closed — drop it, pool will make a new one
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 def query(sql, params=None, fetch=True):
     conn = get_conn()
@@ -135,5 +142,8 @@ def init_schema():
             """)
             cur.execute("ALTER TABLE messages ALTER COLUMN user_id DROP NOT NULL;")
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         put_conn(conn)
