@@ -48,12 +48,14 @@ def init_schema():
                     is_admin BOOLEAN DEFAULT FALSE,
                     is_banned BOOLEAN DEFAULT FALSE,
                     last_read_message_id BIGINT DEFAULT 0,
+                    last_seen TIMESTAMPTZ DEFAULT now(),
                     created_at TIMESTAMPTZ DEFAULT now()
                 );
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE;
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN DEFAULT FALSE;
                 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_read_message_id BIGINT DEFAULT 0;
+                ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ DEFAULT now();
                 CREATE TABLE IF NOT EXISTS devices (
                     id SERIAL PRIMARY KEY,
                     device_id TEXT UNIQUE NOT NULL,
