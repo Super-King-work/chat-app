@@ -5,6 +5,8 @@ import os
 import re
 import uuid
 import json
+import time
+import threading
 from datetime import datetime
 from io import BytesIO
 from flask import Flask, render_template, jsonify, request, send_file
@@ -36,6 +38,53 @@ ALLOWED_EMOJI = {'👍', '❤️', '😂', '😮', '😢', '🔥'}
 
 connected = {}
 user_sids = {}
+
+# rate limit: sid -> {"count", "window_start"}
+_rate = {}
+RATE_LIMIT = 20
+RATE_WINDOW = 60
+
+def rate_ok(sid):
+    now = time.time()
+    state = _rate.get(sid)
+    if not state or now - state["window_start"] > RATE_WINDOW:
+        _rate[sid] = {"count": 1, "window_start": now}
+        return True
+    if state["count"] >= RATE_LIMIT:
+        return False
+    state["count"] += 1
+    return True
+
+# retention cleanup — daemon thread, hourly, inside the single gthread worker
+_cleanup_started = False
+
+def cleanup_loop():
+    global _cleanup_started
+    if _cleanup_started:
+        return
+    _cleanup_started = True
+    while True:
+        try:
+            rows = db.query(
+                "DELETE FROM messages WHERE created_at < now() - (%s * interval '1 day') "
+                "RETURNING media_key",
+                (RETENTION_DAYS,)
+            )
+            for r in rows or []:
+                if r.get('media_key'):
+                    try:
+                        b2.delete_key(r['media_key'])
+                    except Exception:
+                        pass
+            db.query("DELETE FROM reactions WHERE message_id NOT IN (SELECT id FROM messages)",
+                     fetch=False)
+            print(f"[cleanup] purged {len(rows or [])} old messages")
+        except Exception as e:
+            print(f"[!] cleanup error: {e}")
+        time.sleep(3600)
+
+cleanup_thread = threading.Thread(target=cleanup_loop, daemon=True)
+cleanup_thread.start()
 
 @app.before_request
 def ensure_schema():
@@ -296,6 +345,72 @@ def api_delete_account():
         s.clear()
     broadcast_presence()
 
+    return jsonify({"ok": True}), 200
+
+# ------------------------------------------------------------
+# /api/message/edit — own messages only
+# ------------------------------------------------------------
+@app.route('/api/message/edit', methods=['POST'])
+def api_message_edit():
+    body = request.get_json(silent=True) or {}
+    u = user_from_device((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    try:
+        msg_id = int(body.get('message_id') or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad message_id"}), 400
+    new_text = (body.get('text') or '').strip()
+    if not new_text or len(new_text) > MAX_MSG:
+        return jsonify({"error": "invalid text"}), 400
+
+    rows = db.query(
+        "SELECT user_id, media_key FROM messages WHERE id = %s AND deleted_at IS NULL",
+        (msg_id,)
+    )
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    if rows[0]['user_id'] != u['user_id']:
+        return jsonify({"error": "not your message"}), 403
+    if rows[0]['media_key']:
+        return jsonify({"error": "cannot edit media caption"}), 400
+
+    db.query("UPDATE messages SET text = %s, edited_at = now() WHERE id = %s",
+             (new_text, msg_id), fetch=False)
+    socketio.emit('message_edited', {'id': msg_id, 'text': new_text}, to=ROOM)
+    return jsonify({"ok": True}), 200
+
+# ------------------------------------------------------------
+# /api/message/delete — own messages only
+# ------------------------------------------------------------
+@app.route('/api/message/delete', methods=['POST'])
+def api_message_delete():
+    body = request.get_json(silent=True) or {}
+    u = user_from_device((body.get('device_id') or '').strip())
+    if not u:
+        return jsonify({"error": "not authenticated"}), 401
+    try:
+        msg_id = int(body.get('message_id') or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad message_id"}), 400
+
+    rows = db.query(
+        "SELECT user_id, media_key FROM messages WHERE id = %s AND deleted_at IS NULL",
+        (msg_id,)
+    )
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    if rows[0]['user_id'] != u['user_id']:
+        return jsonify({"error": "not your message"}), 403
+
+    db.query("UPDATE messages SET deleted_at = now(), deleted_by = %s WHERE id = %s",
+             (u['user_id'], msg_id), fetch=False)
+    if rows[0]['media_key']:
+        try:
+            b2.delete_key(rows[0]['media_key'])
+        except Exception:
+            pass
+    socketio.emit('message_deleted', {'id': msg_id}, to=ROOM)
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
@@ -781,6 +896,7 @@ def serialize_message(r, reactions_map=None, read_map=None):
         'nickname': r['nickname'],
         'reactions': (reactions_map or {}).get(r['id'], []),
         'read_by': (read_map or {}).get(r['id'], []),
+        'edited_at': r['edited_at'].isoformat() if r.get('edited_at') else None,
         'ts': r['created_at'].isoformat() if r.get('created_at') else None,
     }
 
@@ -818,7 +934,7 @@ def on_connect(auth=None):
 
     rows = db.query(
         "SELECT m.id, m.text, m.media_key, m.media_type, m.media_name, m.lat, m.lon, "
-        "m.created_at, m.user_id, m.deleted_author, "
+        "m.edited_at, m.created_at, m.user_id, m.deleted_author, "
         "COALESCE(u.nickname, 'deleted user') AS nickname "
         "FROM messages m LEFT JOIN users u ON u.id = m.user_id "
         "WHERE m.room = %s AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT 50",
@@ -833,6 +949,7 @@ def on_connect(auth=None):
 @socketio.on('disconnect')
 def on_disconnect(reason=None):
     sid = request.sid
+    _rate.pop(sid, None)
     info = connected.pop(sid, None)
     if info:
         uid = info['user_id']
@@ -850,6 +967,9 @@ def on_message(payload):
     sid = request.sid
     info = connected.get(sid)
     if not info:
+        return
+    if not rate_ok(sid):
+        emit('rate_limited', {'error': 'slow down'})
         return
     text = (payload.get('text') or '').strip()
     if not text:
@@ -878,6 +998,7 @@ def on_message(payload):
         'media_type': None, 'media_url': None, 'media_name': None,
         'lat': None, 'lon': None,
         'reactions': [], 'read_by': [],
+        'edited_at': None,
         'user_id': info['user_id'], 'nickname': info['nickname'],
         'ts': created_at.isoformat() if created_at else None,
     }, to=ROOM)
@@ -887,6 +1008,8 @@ def on_read(payload):
     sid = request.sid
     info = connected.get(sid)
     if not info:
+        return
+    if not rate_ok(sid):
         return
     try:
         msg_id = int(payload.get('message_id') or 0)
