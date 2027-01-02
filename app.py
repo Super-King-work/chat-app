@@ -39,7 +39,6 @@ ALLOWED_EMOJI = {'👍', '❤️', '😂', '😮', '😢', '🔥'}
 connected = {}
 user_sids = {}
 
-# rate limit: sid -> {"count", "window_start"}
 _rate = {}
 RATE_LIMIT = 20
 RATE_WINDOW = 60
@@ -55,7 +54,6 @@ def rate_ok(sid):
     state["count"] += 1
     return True
 
-# retention cleanup — daemon thread, hourly, inside the single gthread worker
 _cleanup_started = False
 
 def cleanup_loop():
@@ -348,7 +346,7 @@ def api_delete_account():
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
-# /api/message/edit — own messages only
+# /api/message/edit
 # ------------------------------------------------------------
 @app.route('/api/message/edit', methods=['POST'])
 def api_message_edit():
@@ -381,7 +379,7 @@ def api_message_edit():
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
-# /api/message/delete — own messages only
+# /api/message/delete — own message
 # ------------------------------------------------------------
 @app.route('/api/message/delete', methods=['POST'])
 def api_message_delete():
@@ -411,6 +409,7 @@ def api_message_delete():
         except Exception:
             pass
     socketio.emit('message_deleted', {'id': msg_id}, to=ROOM)
+    announce_deletion(u['nickname'])
     return jsonify({"ok": True}), 200
 
 # ------------------------------------------------------------
@@ -556,6 +555,7 @@ def api_media():
         'lat': None, 'lon': None,
         'user_id': u['user_id'], 'nickname': u['nickname'],
         'reactions': [], 'read_by': [],
+        'edited_at': None,
         'ts': created_at.isoformat() if created_at else None,
     }
     socketio.emit('message', payload, to=ROOM)
@@ -596,6 +596,7 @@ def api_location():
         'lat': lat, 'lon': lon,
         'user_id': u['user_id'], 'nickname': u['nickname'],
         'reactions': [], 'read_by': [],
+        'edited_at': None,
         'ts': created_at.isoformat() if created_at else None,
     }
     socketio.emit('message', payload, to=ROOM)
@@ -709,6 +710,12 @@ def require_admin(device_id):
         return None
     return u
 
+def announce_deletion(deleter_nickname, target_nickname=None):
+    text = f"{deleter_nickname} deleted a message"
+    if target_nickname and target_nickname != deleter_nickname:
+        text = f"{deleter_nickname} deleted a message from {target_nickname}"
+    socketio.emit('system', {'text': text}, to=ROOM)
+
 @app.route('/api/admin/delete-message', methods=['POST'])
 def admin_delete_message():
     body = request.get_json(silent=True) or {}
@@ -718,12 +725,18 @@ def admin_delete_message():
     msg_id = body.get('message_id')
     if not msg_id:
         return jsonify({"error": "message_id required"}), 400
-    rows = db.query("SELECT media_key FROM messages WHERE id = %s", (msg_id,))
+    rows = db.query(
+        "SELECT m.media_key, COALESCE(usr.nickname, 'deleted user') AS nick "
+        "FROM messages m LEFT JOIN users usr ON usr.id = m.user_id WHERE m.id = %s",
+        (msg_id,)
+    )
     db.query("UPDATE messages SET deleted_at = now(), deleted_by = %s WHERE id = %s",
              (u['user_id'], msg_id), fetch=False)
     if rows and rows[0]['media_key']:
         b2.delete_key(rows[0]['media_key'])
     socketio.emit('message_deleted', {'id': msg_id}, to=ROOM)
+    target_nick = rows[0]['nick'] if rows else None
+    announce_deletion(u['nickname'], target_nick)
     return jsonify({"ok": True}), 200
 
 @app.route('/api/admin/ban', methods=['POST'])
@@ -826,6 +839,37 @@ def admin_list():
         {"user_id": r['id'], "nickname": r['nickname'],
          "is_admin": r['is_admin'], "is_banned": r['is_banned']} for r in rows
     ]}), 200
+
+# ------------------------------------------------------------
+# /api/admin/wipe-users — delete ALL users (including dj_admin)
+# ------------------------------------------------------------
+@app.route('/api/admin/wipe-users', methods=['POST'])
+def admin_wipe_users():
+    body = request.get_json(silent=True) or {}
+    device_id = (body.get('device_id') or '').strip()
+    confirm = (body.get('confirm') or '').strip().upper()
+
+    # allow the call if the caller is an admin OR if no users exist (bootstrap reset)
+    user_count = db.query("SELECT COUNT(*) AS c FROM users")[0]['c']
+    if user_count > 0:
+        u = require_admin(device_id)
+        if not u:
+            return jsonify({"error": "admin only"}), 403
+    if confirm != 'WIPE':
+        return jsonify({"error": "confirm WIPE required"}), 400
+
+    # anonymize all messages, then delete every user
+    db.query("UPDATE messages SET deleted_author = TRUE, user_id = NULL", fetch=False)
+    db.query("DELETE FROM users", fetch=False)
+
+    # kick every connected socket
+    for sid, info in list(connected.items()):
+        socketio.emit('kicked', {'reason': 'server reset'}, to=sid)
+        connected.pop(sid, None)
+    user_sids.clear()
+
+    broadcast_presence()
+    return jsonify({"ok": True, "wiped": True}), 200
 
 # ============================================================
 # PRESENCE
