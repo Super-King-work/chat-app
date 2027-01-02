@@ -117,6 +117,19 @@
         .bubble audio.media {
             width: 240px; max-width: 100%; margin-top: 4px; display: block;
         }
+        .doc-card {
+            display: flex; align-items: center; gap: 8px;
+            padding: 8px; background: rgba(0,0,0,0.25); border-radius: 8px; margin-top: 4px;
+        }
+        .doc-icon { font-size: 22px; }
+        .doc-name { font-size: 12px; word-break: break-all; }
+        .doc-link { color: #00a884; font-size: 11px; text-decoration: none; }
+        .loc-card {
+            display: block; padding: 8px; background: rgba(0,0,0,0.25);
+            border-radius: 8px; margin-top: 4px; text-decoration: none; color: #e9edef;
+        }
+        .loc-card .pin { font-size: 20px; }
+        .loc-card .coords { font-size: 11px; color: #8696a0; }
         .reactions-row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
         .reaction-badge {
             display: inline-flex; align-items: center; gap: 3px;
@@ -162,6 +175,44 @@
         .attach-btn:hover, .mic-btn:hover { background: #3a4952; }
         .mic-btn.recording { background: #ff4444; animation: pulse 1s infinite; }
         @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.5; } }
+
+        .attach-menu {
+            position: fixed; left: 16px; bottom: 70px; z-index: 25;
+            background: #1a2a32; border: 1px solid #2a3942;
+            border-radius: 14px; padding: 8px; display: flex;
+            flex-direction: column; gap: 4px; min-width: 180px;
+            box-shadow: 0 8px 30px rgba(0,0,0,0.6);
+        }
+        .attach-menu button {
+            background: none; border: none; color: #e9edef;
+            padding: 10px 12px; text-align: left; font-size: 14px;
+            border-radius: 8px; cursor: pointer; display: flex;
+            align-items: center; gap: 10px; width: 100%;
+        }
+        .attach-menu button:hover { background: rgba(255,255,255,0.08); }
+
+        .rec-bar {
+            display: flex; align-items: center; gap: 10px;
+            padding: 10px 14px; background: #1a2a32;
+            border-top: 1px solid #2a3942;
+        }
+        .rec-bar .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff4444; animation: pulse 1s infinite; }
+        .rec-bar .time { font-size: 14px; font-weight: 600; color: #fff; }
+        .rec-bar .hint { flex: 1; font-size: 12px; color: #8696a0; }
+        .rec-bar button {
+            padding: 8px 12px; border-radius: 8px; border: none;
+            font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        .rec-bar .cancel { background: #2a3942; color: #e9edef; }
+        .rec-bar .send { background: #00a884; color: #fff; }
+        .rec-bar .lock { background: #2a3942; color: #ffd700; }
+
+        .preview-bar {
+            display: flex; align-items: center; gap: 10px;
+            padding: 10px 14px; background: #1a2a32;
+            border-top: 1px solid #2a3942;
+        }
+        .preview-bar audio { flex: 1; }
 
         .view-toggle { display: flex; gap: 6px; }
         .view-toggle .icon-btn.active { color: #e9edef; border-color: #00a884; }
@@ -252,9 +303,27 @@
         <div class="unread-bar hidden" id="unreadBar" onclick="jumpToBottom()">
             <span id="unreadText">0 new messages</span>
         </div>
-        <div class="composer">
+
+        <div id="recBar" class="rec-bar hidden">
+            <span class="dot"></span>
+            <span class="time" id="recTime">0:00</span>
+            <span class="hint" id="recHint">Slide up to lock, release to send</span>
+            <button class="lock" id="lockBtn" onclick="lockRecording()">🔒</button>
+            <button class="cancel" onclick="cancelRecording()">✕</button>
+            <button class="send hidden" id="sendRecBtn" onclick="stopAndSend()">Send</button>
+        </div>
+
+        <div id="previewBar" class="preview-bar hidden">
+            <audio id="previewAudio" controls></audio>
+            <button class="cancel" onclick="discardPreview()">✕</button>
+            <button class="send" onclick="sendPreview()">Send</button>
+        </div>
+
+        <div class="composer" id="composer">
             <input type="file" id="fileInput" class="hidden" accept="image/*,video/*" onchange="sendMedia()">
-            <button class="attach-btn" onclick="document.getElementById('fileInput').click()" title="Attach">+</button>
+            <input type="file" id="docInput" class="hidden" onchange="sendDoc()">
+            <input type="file" id="camInput" class="hidden" accept="image/*" capture="environment" onchange="sendMedia()">
+            <button class="attach-btn" id="attachBtn" onclick="toggleAttachMenu()" title="Attach">+</button>
             <button class="mic-btn" id="micBtn" title="Hold to record">🎤</button>
             <input id="msgInput" maxlength="2000" placeholder="Type a message" autocomplete="off">
             <button class="primary" id="sendBtn" onclick="sendMessage()">Send</button>
@@ -327,9 +396,14 @@
         let atBottom = true;
         let currentView = 'chat';
         let picker = null;
+
+        // recording state
         let mediaRecorder = null;
         let recordedChunks = [];
+        let recordTimer = null;
         let recordStart = 0;
+        let locked = false;
+        let previewBlob = null;
 
         function getDeviceId() {
             let id = localStorage.getItem(DEVICE_KEY);
@@ -373,12 +447,8 @@
             const pass = document.getElementById('passInput').value;
             const msg = document.getElementById('authMsg');
             const btn = document.getElementById('authBtn');
-            if (!/^[A-Za-z0-9_]{3,20}$/.test(nick)) {
-                msg.className = 'msg err'; msg.textContent = '3-20 chars, letters, numbers, underscore only.'; return;
-            }
-            if (pass.length < 4) {
-                msg.className = 'msg err'; msg.textContent = 'Password must be at least 4 chars.'; return;
-            }
+            if (!/^[A-Za-z0-9_]{3,20}$/.test(nick)) { msg.className = 'msg err'; msg.textContent = '3-20 chars, letters, numbers, underscore only.'; return; }
+            if (pass.length < 4) { msg.className = 'msg err'; msg.textContent = 'Password must be at least 4 chars.'; return; }
             btn.disabled = true; msg.textContent = '';
             try {
                 const url = mode === 'register' ? '/api/register' : '/api/login';
@@ -387,14 +457,9 @@
                     body: JSON.stringify({ device_id: getDeviceId(), nickname: nick, password: pass })
                 });
                 const data = await r.json();
-                if (!r.ok) {
-                    msg.className = 'msg err'; msg.textContent = data.error || 'failed';
-                    btn.disabled = false; return;
-                }
+                if (!r.ok) { msg.className = 'msg err'; msg.textContent = data.error || 'failed'; btn.disabled = false; return; }
                 enterChat(data.nickname, data.is_admin);
-            } catch (e) {
-                msg.className = 'msg err'; msg.textContent = 'network error'; btn.disabled = false;
-            }
+            } catch (e) { msg.className = 'msg err'; msg.textContent = 'network error'; btn.disabled = false; }
         }
         async function submitSetPass() {
             const pass = document.getElementById('spPass').value;
@@ -435,13 +500,8 @@
                 if (g.name) document.getElementById('groupName').textContent = g.name;
                 if (g.logo_url !== undefined) {
                     const el = document.getElementById('groupLogo');
-                    if (g.logo_url) {
-                        el.style.backgroundImage = `url(${g.logo_url})`;
-                        el.textContent = '';
-                    } else {
-                        el.style.backgroundImage = '';
-                        el.textContent = (document.getElementById('groupName').textContent || 'F').charAt(0).toUpperCase();
-                    }
+                    if (g.logo_url) { el.style.backgroundImage = `url(${g.logo_url})`; el.textContent = ''; }
+                    else { el.style.backgroundImage = ''; el.textContent = (document.getElementById('groupName').textContent || 'F').charAt(0).toUpperCase(); }
                 }
             });
             socket.on('history', d => {
@@ -455,10 +515,8 @@
                 addBubble(m);
                 lastMessageId = Math.max(lastMessageId, m.id);
                 const box = document.getElementById('messages');
-                if (atBottom) {
-                    box.scrollTop = box.scrollHeight;
-                    socket.emit('read', { message_id: m.id });
-                } else {
+                if (atBottom) { box.scrollTop = box.scrollHeight; socket.emit('read', { message_id: m.id }); }
+                else {
                     unreadCount++;
                     document.getElementById('unreadText').textContent = unreadCount + ' new message' + (unreadCount > 1 ? 's' : '');
                     document.getElementById('unreadBar').classList.remove('hidden');
@@ -482,19 +540,14 @@
             box.scrollTop = box.scrollHeight;
         }
         function openLightbox(url, type) {
-            const lb = document.createElement('div');
-            lb.className = 'lightbox';
-            if (type === 'image') {
-                const img = document.createElement('img'); img.src = url; lb.appendChild(img);
-            } else {
-                const v = document.createElement('video'); v.src = url; v.controls = true; v.autoplay = true; lb.appendChild(v);
-            }
+            const lb = document.createElement('div'); lb.className = 'lightbox';
+            if (type === 'image') { const img = document.createElement('img'); img.src = url; lb.appendChild(img); }
+            else { const v = document.createElement('video'); v.src = url; v.controls = true; v.autoplay = true; lb.appendChild(v); }
             lb.onclick = () => lb.remove();
             document.body.appendChild(lb);
         }
         function renderOnlineStrip(users) {
-            const strip = document.getElementById('onlineStrip');
-            strip.innerHTML = '';
+            const strip = document.getElementById('onlineStrip'); strip.innerHTML = '';
             users.forEach(u => {
                 const pill = document.createElement('span');
                 pill.className = 'pill' + (u.nickname === 'dj_admin' ? ' admin' : '');
@@ -510,13 +563,24 @@
             const mine = me && m.user_id === me.user_id;
             const div = document.createElement('div');
             div.className = 'bubble ' + (mine ? 'mine' : 'theirs');
-            if (!m.media_url) div.classList.add('no-media');
+            if (!m.media_url && !m.lat) div.classList.add('no-media');
             div.dataset.id = m.id;
             const who = document.createElement('div'); who.className = 'who';
             who.textContent = mine ? 'You' : m.nickname;
             div.appendChild(who);
 
-            if (m.media_url) {
+            if (m.media_type === 'location' && m.lat != null) {
+                const a = document.createElement('a');
+                a.className = 'loc-card';
+                a.href = `https://www.google.com/maps?q=${m.lat},${m.lon}`;
+                a.target = '_blank'; a.rel = 'noopener';
+                a.innerHTML = `<div class="pin">📍</div><div class="coords">${m.lat.toFixed(5)}, ${m.lon.toFixed(5)}</div>`;
+                div.appendChild(a);
+            } else if (m.media_type === 'document' && m.media_url) {
+                const card = document.createElement('div'); card.className = 'doc-card';
+                card.innerHTML = `<div class="doc-icon">📄</div><div><div class="doc-name">${escapeHtml(m.media_name || 'file')}</div><a class="doc-link" href="${m.media_url}" target="_blank" rel="noopener">Download</a></div>`;
+                div.appendChild(card);
+            } else if (m.media_url) {
                 if (m.media_type === 'image') {
                     const img = document.createElement('img');
                     img.className = 'media'; img.src = m.media_url; img.loading = 'lazy';
@@ -532,10 +596,7 @@
                     div.appendChild(a);
                 }
             }
-            if (m.text) {
-                const txt = document.createElement('div'); txt.textContent = m.text;
-                div.appendChild(txt);
-            }
+            if (m.text) { const txt = document.createElement('div'); txt.textContent = m.text; div.appendChild(txt); }
             const ts = document.createElement('div'); ts.className = 'ts';
             ts.textContent = m.ts ? new Date(m.ts).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '';
             div.appendChild(ts);
@@ -577,35 +638,25 @@
                 row.appendChild(b);
             });
         }
-        function closePicker() {
-            if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
-            picker = null;
-        }
+        function closePicker() { if (picker && picker.parentNode) picker.parentNode.removeChild(picker); picker = null; }
         function openPicker(bubbleEl, msgId) {
             closePicker();
             const rect = bubbleEl.getBoundingClientRect();
-            picker = document.createElement('div');
-            picker.className = 'react-picker';
+            picker = document.createElement('div'); picker.className = 'react-picker';
             EMOJIS.forEach(em => {
-                const btn = document.createElement('button');
-                btn.textContent = em;
+                const btn = document.createElement('button'); btn.textContent = em;
                 btn.onclick = (e) => { e.stopPropagation(); reactTo(msgId, em); closePicker(); };
                 picker.appendChild(btn);
             });
             document.body.appendChild(picker);
-            const pw = picker.offsetWidth;
-            const ph = picker.offsetHeight;
-            let top = rect.top - ph - 6;
-            if (top < 8) top = rect.bottom + 6;
+            const pw = picker.offsetWidth, ph = picker.offsetHeight;
+            let top = rect.top - ph - 6; if (top < 8) top = rect.bottom + 6;
             let left = rect.left + rect.width / 2 - pw / 2;
             if (left < 8) left = 8;
             if (left + pw > window.innerWidth - 8) left = window.innerWidth - pw - 8;
-            picker.style.top = top + 'px';
-            picker.style.left = left + 'px';
+            picker.style.top = top + 'px'; picker.style.left = left + 'px';
         }
-        document.addEventListener('click', (e) => {
-            if (picker && !picker.contains(e.target)) closePicker();
-        });
+        document.addEventListener('click', (e) => { if (picker && !picker.contains(e.target)) closePicker(); });
         document.addEventListener('scroll', () => closePicker(), true);
         async function reactTo(msgId, emoji) {
             try {
@@ -626,10 +677,19 @@
         async function sendMedia() {
             const fi = document.getElementById('fileInput');
             const f = fi.files[0];
-            if (!f) { console.log('[media] no file selected'); return; }
-            console.log('[media] sending', f.name, f.size, f.type);
-            if (f.size > 20 * 1024 * 1024) { alert('File too large (max 20 MB).'); fi.value = ''; return; }
-            const caption = document.getElementById('msgInput').value.trim();
+            if (!f) return;
+            await uploadFile(f, '');
+            fi.value = '';
+        }
+        async function sendDoc() {
+            const fi = document.getElementById('docInput');
+            const f = fi.files[0];
+            if (!f) return;
+            await uploadFile(f, '');
+            fi.value = '';
+        }
+        async function uploadFile(f, caption) {
+            if (f.size > 20 * 1024 * 1024) { alert('File too large (max 20 MB).'); return; }
             const fd = new FormData();
             fd.append('device_id', getDeviceId());
             fd.append('file', f);
@@ -637,13 +697,49 @@
             try {
                 const r = await fetch('/api/media', { method: 'POST', body: fd });
                 const d = await r.json().catch(() => ({}));
-                if (!r.ok) { alert('Upload failed: ' + (d.error || r.status)); fi.value = ''; return; }
-                fi.value = '';
-                document.getElementById('msgInput').value = '';
-            } catch (e) { alert('Upload failed: ' + e.message); fi.value = ''; }
+                if (!r.ok) alert('Upload failed: ' + (d.error || r.status));
+            } catch (e) { alert('Upload failed: ' + e.message); }
         }
 
-        // ---- audio recording ----
+        // ---- attach menu ----
+        function toggleAttachMenu() {
+            const existing = document.getElementById('attachMenu');
+            if (existing) { existing.remove(); return; }
+            const menu = document.createElement('div');
+            menu.id = 'attachMenu'; menu.className = 'attach-menu';
+            menu.innerHTML = `
+                <button onclick="pickGallery()">🖼️ Gallery</button>
+                <button onclick="pickCamera()">📷 Camera</button>
+                <button onclick="pickDocument()">📄 Document</button>
+                <button onclick="sendLocation()">📍 Location</button>
+            `;
+            document.body.appendChild(menu);
+            setTimeout(() => {
+                const close = (e) => {
+                    if (!menu.contains(e.target) && e.target.id !== 'attachBtn') {
+                        menu.remove();
+                        document.removeEventListener('click', close);
+                    }
+                };
+                document.addEventListener('click', close);
+            }, 0);
+        }
+        function pickGallery() { document.getElementById('fileInput').click(); document.getElementById('attachMenu')?.remove(); }
+        function pickCamera() { document.getElementById('camInput').click(); document.getElementById('attachMenu')?.remove(); }
+        function pickDocument() { document.getElementById('docInput').click(); document.getElementById('attachMenu')?.remove(); }
+        function sendLocation() {
+            document.getElementById('attachMenu')?.remove();
+            if (!navigator.geolocation) { alert('Geolocation not supported.'); return; }
+            navigator.geolocation.getCurrentPosition(async pos => {
+                const r = await fetch('/api/location', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ device_id: getDeviceId(), lat: pos.coords.latitude, lon: pos.coords.longitude })
+                });
+                if (!r.ok) { const d = await r.json(); alert(d.error || 'failed'); }
+            }, err => alert('Location denied or unavailable.'), { enableHighAccuracy: true, timeout: 10000 });
+        }
+
+        // ---- WhatsApp-style mic ----
         async function startRecording(e) {
             e.preventDefault();
             if (mediaRecorder && mediaRecorder.state === 'recording') return;
@@ -654,51 +750,85 @@
                     ? 'audio/webm;codecs=opus' : 'audio/webm';
                 mediaRecorder = new MediaRecorder(stream, { mimeType: mime });
                 mediaRecorder.ondataavailable = ev => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
-                mediaRecorder.onstop = async () => {
-                    stream.getTracks().forEach(t => t.stop());
-                    const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
-                    if (blob.size < 1000) return;
-                    if (blob.size > 10 * 1024 * 1024) { alert('Recording too long (max 10 MB).'); return; }
-                    const fd = new FormData();
-                    fd.append('device_id', getDeviceId());
-                    fd.append('file', new File([blob], 'voice.webm', { type: blob.type }));
-                    try {
-                        const r = await fetch('/api/media', { method: 'POST', body: fd });
-                        const d = await r.json().catch(() => ({}));
-                        if (!r.ok) { alert('Upload failed: ' + (d.error || r.status)); }
-                    } catch (err) { alert('Upload failed: ' + err.message); }
-                };
                 mediaRecorder.start();
                 recordStart = Date.now();
+                locked = false;
+                document.getElementById('composer').classList.add('hidden');
+                document.getElementById('recBar').classList.remove('hidden');
+                document.getElementById('recHint').textContent = 'Slide up to lock, release to send';
+                document.getElementById('sendRecBtn').classList.add('hidden');
+                document.getElementById('lockBtn').classList.remove('hidden');
                 document.getElementById('micBtn').classList.add('recording');
-            } catch (err) {
-                alert('Microphone access denied or unavailable.');
-            }
+                recordTimer = setInterval(() => {
+                    const s = Math.floor((Date.now() - recordStart) / 1000);
+                    document.getElementById('recTime').textContent =
+                        Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+                }, 250);
+            } catch (err) { alert('Microphone access denied or unavailable.'); }
         }
-        function stopRecording(e) {
+        function finishRecording(send) {
             if (!mediaRecorder || mediaRecorder.state !== 'recording') return;
+            clearInterval(recordTimer);
             const dur = Date.now() - recordStart;
-            document.getElementById('micBtn').classList.remove('recording');
-            if (dur < 1000) { mediaRecorder.stop(); return; }
+            const shouldSend = send && (dur >= 1000 || locked);
+            mediaRecorder.onstop = () => {
+                mediaRecorder.stream.getTracks().forEach(t => t.stop());
+                document.getElementById('composer').classList.remove('hidden');
+                document.getElementById('recBar').classList.add('hidden');
+                document.getElementById('micBtn').classList.remove('recording');
+                if (!shouldSend) return;
+                const blob = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+                if (blob.size < 100) return;
+                previewBlob = blob;
+                const url = URL.createObjectURL(blob);
+                const audio = document.getElementById('previewAudio');
+                audio.src = url;
+                document.getElementById('previewBar').classList.remove('hidden');
+                document.getElementById('composer').classList.add('hidden');
+            };
             mediaRecorder.stop();
+        }
+        function stopAndSend() { finishRecording(true); }
+        function lockRecording() {
+            locked = true;
+            document.getElementById('lockBtn').classList.add('hidden');
+            document.getElementById('sendRecBtn').classList.remove('hidden');
+            document.getElementById('recHint').textContent = 'Locked. Tap Send when done.';
+        }
+        function cancelRecording() {
+            locked = false;
+            finishRecording(false);
+        }
+        async function sendPreview() {
+            if (!previewBlob) return;
+            const fd = new FormData();
+            fd.append('device_id', getDeviceId());
+            fd.append('file', new File([previewBlob], 'voice.webm', { type: previewBlob.type }));
+            try {
+                const r = await fetch('/api/media', { method: 'POST', body: fd });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) { alert('Upload failed: ' + (d.error || r.status)); return; }
+                discardPreview();
+            } catch (e) { alert('Upload failed: ' + e.message); }
+        }
+        function discardPreview() {
+            previewBlob = null;
+            document.getElementById('previewAudio').src = '';
+            document.getElementById('previewBar').classList.add('hidden');
+            document.getElementById('composer').classList.remove('hidden');
         }
         const micBtn = document.getElementById('micBtn');
         micBtn.addEventListener('mousedown', startRecording);
-        micBtn.addEventListener('mouseup', stopRecording);
-        micBtn.addEventListener('mouseleave', stopRecording);
+        micBtn.addEventListener('mouseup', (e) => { if (!locked) finishRecording(true); });
         micBtn.addEventListener('touchstart', startRecording, {passive: false});
-        micBtn.addEventListener('touchend', stopRecording);
+        micBtn.addEventListener('touchend', (e) => { if (!locked) finishRecording(true); });
 
         function jumpToBottom() {
             const box = document.getElementById('messages');
-            box.scrollTop = box.scrollHeight;
-            atBottom = true; clearUnread();
+            box.scrollTop = box.scrollHeight; atBottom = true; clearUnread();
             if (lastMessageId > 0 && socket) socket.emit('read', { message_id: lastMessageId });
         }
-        function clearUnread() {
-            unreadCount = 0;
-            document.getElementById('unreadBar').classList.add('hidden');
-        }
+        function clearUnread() { unreadCount = 0; document.getElementById('unreadBar').classList.add('hidden'); }
         document.getElementById('messages').addEventListener('scroll', () => {
             const box = document.getElementById('messages');
             atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -816,8 +946,7 @@
                 const r = await fetch('/api/admin/list?device_id=' + encodeURIComponent(getDeviceId()));
                 const d = await r.json();
                 if (!r.ok) return;
-                const box = document.getElementById('adminUserList');
-                box.innerHTML = '';
+                const box = document.getElementById('adminUserList'); box.innerHTML = '';
                 d.users.forEach(u => {
                     const row = document.createElement('div'); row.className = 'row';
                     const who = document.createElement('div'); who.className = 'who'; who.textContent = u.nickname;
