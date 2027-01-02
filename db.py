@@ -22,7 +22,6 @@ def put_conn(conn):
     try:
         get_pool().putconn(conn)
     except psycopg2.pool.PoolError:
-        # connection already returned or closed — drop it, pool will make a new one
         try:
             conn.close()
         except Exception:
